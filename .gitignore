@@ -1,0 +1,44 @@
+# Environment & Wrangler Secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
+# Cloudflare / Wrangler local state & cache
+.wrangler/
+
+# Dependencies
+node_modules/
+
+# Build outputs & framework cache
+dist/
+build/
+.react-router/
+.vite/
+
+# Logs & temporary files
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+logs/
+tmp/
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# Local DB dumps & cryptographic keys (never commit)
+*.sqlite
+*.sqlite3
+*.db
+*.sql.bak
+*.pem
+*.key
+
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
