@@ -100,5 +100,6 @@ Takip değişikliklerinden sonraki doğrulama:
 - `npx vitest run`: **42 geçti, 9 atlandı**; Cloudflare suite'i `listen EPERM: operation not permitted 127.0.0.1` nedeniyle başlatılamadı. Cloudflare dışı koşu: **10 dosya, 42 test geçti**.
 - Kaynak dosyalarında private key, GitHub token ve Stripe key biçimleri için desen taramasında eşleşme bulunmadı. Bu, uzman secret scanner değildir.
 - Gerçek Shopier, uzak Cloudflare, müşteri verisi veya deploy kullanılmadı.
+- Takip kodu ve testleri commit'i: `eda7fea` (`fix: complete transactional business workflow integrity`).
 
 Bu takip çalışması Aşama 9'un tümünü tamamlamaz. D1/Workerd runtime doğrulaması, gerçek tarayıcı ve görsel inceleme, kapsamlı panel tasarımı, ödeme akışının uçtan uca bütünlüğü ve kalan hata/yarış testleri açık kalır.
