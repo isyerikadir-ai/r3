@@ -44,8 +44,8 @@ async function handleAuthRequest(request: Request): Promise<Response> {
     if (!token) {
       return Response.json({ error: "Doğrulama tokenı eksik." }, { status: 400 });
     }
-    const { sqlite } = getLocalDatabase();
-    const consumed = consumeEmailVerificationTokenHash(sqlite, token);
+    const { adapter } = getLocalDatabase();
+    const consumed = await consumeEmailVerificationTokenHash(adapter, token);
     if (consumed.status === "already_used") {
       return Response.json(
         { error: "Bu doğrulama bağlantısı daha önce kullanılmış.", code: "TOKEN_ALREADY_USED" },

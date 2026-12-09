@@ -1,63 +1,78 @@
-import { desc, eq } from "drizzle-orm";
 import { useLoaderData, useLocation, type LoaderFunctionArgs } from "react-router";
-import { ADMIN_MENU_ITEMS } from "~/components/layout";
-import {
-  Alert,
-  Badge,
-  Card,
-  CardBody,
-  CardHeader,
-  DemoBanner,
-  EmptyState,
-  Table,
-} from "~/components/ui";
-import {
-  MOCK_APPOINTMENTS,
-  MOCK_CUSTOMER_ORDERS,
-  MOCK_CUSTOMER_PROJECTS,
-  MOCK_PACKAGES,
-  MOCK_SUPPORT_TICKETS,
-  MOCK_WORKING_HOURS,
-} from "~/data/mock/pokData";
-import { formatCurrencyTry, formatDateTimeIstanbul } from "~/lib/format";
+import { ADMIN_MENU_ITEMS } from "~/components/layout/navigationData";
+import { Alert, Badge, Card, CardBody, CardHeader, EmptyState } from "~/components/ui";
 import { buildPageMeta } from "~/lib/seo";
-import { requireAdminContext } from "~/server/auth/session";
-import { getLocalDatabase } from "~/server/db/client";
-import { auditLogs, customers, users } from "~/server/db/schema";
+import { requireManagementContext } from "~/server/auth/session";
+
+const STAGE_MAPPING: Record<string, { stage: string; description: string }> = {
+  "/yonetim/siparisler": {
+    stage: "Aşama 5 (Shopier ve Sipariş)",
+    description: "Gerçek Shopier sipariş doğrulama ve snapshot kayıtları Aşama 5'te etkinleştirilecektir.",
+  },
+  "/yonetim/shopier-odemeleri": {
+    stage: "Aşama 5 (Shopier ve Ödeme)",
+    description: "Shopier ödeme bildirimleri ve imza doğrulama akışı Aşama 5'te bağlanacaktır.",
+  },
+  "/yonetim/briefler": {
+    stage: "Aşama 5–6 (Proje Akışı)",
+    description: "Müşteri brief formları ve onay akışı ilgili modül veritabanı tablolarına (project_briefs) bağlı olarak açılacaktır.",
+  },
+  "/yonetim/revizyonlar": {
+    stage: "Aşama 5–6 (Revizyon Yönetimi)",
+    description: "Revizyon kota takibi veritabanı tablosu (revisions) hazırlanmıştır; müşteri sipariş akışıyla birlikte açılacaktır.",
+  },
+  "/yonetim/destek-talepleri": {
+    stage: "Aşama 6 (Destek Sistemi)",
+    description: "Destek talepleri tablosu (support_tickets) hazırdır; bilet yaşam döngüsü Aşama 6'da bağlanacaktır.",
+  },
+  "/yonetim/whatsapp-talepleri": {
+    stage: "Aşama 6 (WhatsApp Business)",
+    description: "WhatsApp Business mesaj eşleştirme ve webhook entegrasyonu Aşama 6'da geliştirilecektir.",
+  },
+  "/yonetim/randevular": {
+    stage: "Aşama 6 (Randevu Takvimi)",
+    description: "Çakışmasız randevu rezervasyonu ve Europe/Istanbul takvimi Aşama 6'da etkinleştirilecektir.",
+  },
+  "/yonetim/calisma-saatleri": {
+    stage: "Aşama 6 (Müsaitlik Kuralları)",
+    description: "Temel çalışma saatleri ve tatil notunu Sistem Ayarları üzerinden düzenleyebilirsiniz; kural tabanlı takvim Aşama 6'da açılacaktır.",
+  },
+  "/yonetim/destek-dakikalari": {
+    stage: "Aşama 6 (120 Dakika Sistemi)",
+    description: "AnyDesk seans bazlı 120 dakika kullanım ve ek dakika kayıtları Aşama 6'da bağlanacaktır.",
+  },
+  "/yonetim/ek-hizmetler": {
+    stage: "Aşama 4–5 (Paket Yönetimi)",
+    description: "Ek hizmet tanımlarını Hizmet & Paket Yönetimi (/yonetim/destek-paketleri) ekranından oluşturabilirsiniz.",
+  },
+  "/yonetim/abonelikler": {
+    stage: "Aşama 5–6 (Abonelik ve Haklar)",
+    description: "Aylık yenileme ve entitlement takibi (subscriptions, support_entitlements) ödeme entegrasyonuyla birlikte açılacaktır.",
+  },
+  "/yonetim/iptal-iadeler": {
+    stage: "Aşama 5 (İade ve İptal)",
+    description: "Shopier sipariş iptal/iade akışı Aşama 5'te etkinleştirilecektir.",
+  },
+  "/yonetim/dosyalar": {
+    stage: "Aşama 7 (Cloudflare R2)",
+    description: "Özel imzalı dosya depolama ve teslimat dosyaları Cloudflare R2 bağlantısı ile Aşama 7'de açılacaktır.",
+  },
+  "/yonetim/bildirimler": {
+    stage: "Aşama 6–7 (Bildirim Servisi)",
+    description: "E-posta ve sistem bildirim kayıtları (notifications) şeması hazırdır; gerçek gönderim servisi sonraki aşamalarda bağlanacaktır.",
+  },
+};
 
 export async function loader({ request }: LoaderFunctionArgs) {
-  await requireAdminContext(request);
-  const { db } = getLocalDatabase();
-
-  const realCustomers = await db
-    .select({
-      userId: users.id,
-      name: users.name,
-      email: users.email,
-      role: users.role,
-      accountStatus: users.accountStatus,
-      emailVerified: users.emailVerified,
-      customerCode: customers.customerCode,
-      createdAt: users.createdAt,
-    })
-    .from(users)
-    .leftJoin(customers, eq(customers.userId, users.id))
-    .orderBy(desc(users.createdAt))
-    .limit(50);
-
-  const realAuditLogs = await db
-    .select()
-    .from(auditLogs)
-    .orderBy(desc(auditLogs.createdAt))
-    .limit(50);
-
-  return { realCustomers, realAuditLogs };
+  await requireManagementContext(request);
+  return { ok: true };
 }
 
 export function meta({ location }: { location: { pathname: string } }) {
+  const active = ADMIN_MENU_ITEMS.find((i) => i.to === location.pathname);
   return buildPageMeta({
-    title: "Yönetici Paneli",
-    description: "POK yönetici paneli modülü.",
+    title: `Yönetim · ${active?.label ?? "Modül"}`,
+    description: "POK.COM.TR yönetici paneli hazırlık modülü.",
     path: location.pathname,
     noIndex: true,
   });
@@ -65,201 +80,39 @@ export function meta({ location }: { location: { pathname: string } }) {
 
 export default function YonetimSectionPage() {
   const { pathname } = useLocation();
-  const { realCustomers, realAuditLogs } = useLoaderData<typeof loader>();
+  useLoaderData<typeof loader>();
   const activeMenu = ADMIN_MENU_ITEMS.find((item) => item.to === pathname);
   const title = activeMenu?.label ?? "Yönetim Modülü";
+  const stageInfo = STAGE_MAPPING[pathname] ?? {
+    stage: "Sonraki Aşama",
+    description: "Bu modül için veritabanı şeması hazırlanmıştır; işlem akışı sonraki geliştirme aşamalarında bağlanacaktır.",
+  };
 
   return (
     <div className="space-y-6">
-      {pathname !== "/yonetim/musteriler" && pathname !== "/yonetim/guvenlik-kayitlari" && (
-        <DemoBanner area={`Yönetim · ${title}`} />
-      )}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-[var(--color-text)]">{title}</h2>
+          <p className="text-sm text-[var(--color-text-muted)]">
+            Bu modülün veritabanı şeması Aşama 4 ile hazırlanmıştır; henüz gerçek entegrasyon verisi gösterilmemektedir.
+          </p>
+        </div>
+        <Badge variant="neutral">{stageInfo.stage}</Badge>
+      </div>
 
-      {pathname === "/yonetim/musteriler" && (
-        <Card>
-          <CardHeader title="Kayıtlı Müşteriler ve Müşteri Numaraları" />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.userId}
-              data={realCustomers}
-              columns={[
-                {
-                  key: "code",
-                  header: "Müşteri No",
-                  render: (r) => (
-                    <span className="font-mono text-[var(--color-primary)]">
-                      {r.customerCode ?? "Doğrulama Bekleniyor"}
-                    </span>
-                  ),
-                },
-                { key: "name", header: "Ad Soyad", render: (r) => r.name },
-                { key: "email", header: "E-posta", render: (r) => r.email },
-                { key: "role", header: "Rol", render: (r) => <Badge variant="neutral">{r.role}</Badge> },
-                {
-                  key: "status",
-                  header: "Hesap Durumu",
-                  render: (r) => (
-                    <Badge variant={r.accountStatus === "active" ? "success" : "warning"}>
-                      {r.accountStatus}
-                    </Badge>
-                  ),
-                },
-              ]}
-            />
-          </CardBody>
-        </Card>
-      )}
+      <Alert variant="info" title="Hazırlık Durumundaki Modül">
+        {stageInfo.description}
+      </Alert>
 
-      {(pathname === "/yonetim/siparisler" || pathname === "/yonetim/shopier-odemeleri") && (
-        <Card>
-          <CardHeader title={`${title} (Demo)`} />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.orderCode}
-              data={MOCK_CUSTOMER_ORDERS}
-              columns={[
-                { key: "code", header: "Sipariş No", render: (r) => <span className="font-mono">{r.orderCode}</span> },
-                { key: "prod", header: "Ürün", render: (r) => r.productName },
-                { key: "amt", header: "Tutar", render: (r) => formatCurrencyTry(r.amountKurus) },
-                { key: "st", header: "Ödeme", render: (r) => <Badge variant="warning">{r.paymentStatus}</Badge> },
-              ]}
-            />
-          </CardBody>
-        </Card>
-      )}
-
-      {(pathname === "/yonetim/projeler" ||
-        pathname === "/yonetim/briefler" ||
-        pathname === "/yonetim/revizyonlar") && (
-        <Card>
-          <CardHeader title={`${title} (Demo)`} />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.projectCode}
-              data={MOCK_CUSTOMER_PROJECTS}
-              columns={[
-                { key: "code", header: "Proje Kodu", render: (r) => <span className="font-mono">{r.projectCode}</span> },
-                { key: "title", header: "Başlık", render: (r) => r.title },
-                { key: "st", header: "Aşama", render: (r) => <Badge variant="info">{r.status}</Badge> },
-                { key: "rev", header: "Revizyon", render: (r) => r.revisionQuota },
-              ]}
-            />
-          </CardBody>
-        </Card>
-      )}
-
-      {(pathname === "/yonetim/destek-talepleri" || pathname === "/yonetim/whatsapp-talepleri") && (
-        <Card>
-          <CardHeader title={`${title} (Demo)`} />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.ticketCode}
-              data={MOCK_SUPPORT_TICKETS}
-              columns={[
-                { key: "code", header: "Talep No", render: (r) => <span className="font-mono">{r.ticketCode}</span> },
-                { key: "cust", header: "Müşteri No", render: (r) => <span className="font-mono">{r.customerCode}</span> },
-                { key: "src", header: "Kaynak", render: (r) => r.source },
-                { key: "sub", header: "Konu", render: (r) => r.subject },
-                { key: "st", header: "Durum", render: (r) => <Badge variant="brand">{r.status}</Badge> },
-              ]}
-            />
-          </CardBody>
-        </Card>
-      )}
-
-      {pathname === "/yonetim/randevular" && (
-        <Card>
-          <CardHeader title="Randevu Takvimi (TSİ · Demo)" />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.id}
-              data={MOCK_APPOINTMENTS}
-              columns={[
-                { key: "cust", header: "Müşteri", render: (r) => <span className="font-mono">{r.customerCode}</span> },
-                { key: "dt", header: "Saat (TSİ)", render: (r) => formatDateTimeIstanbul(r.startUtc) },
-                { key: "dur", header: "Süre", render: (r) => `${r.durationMin} dk` },
-                { key: "st", header: "Durum", render: (r) => <Badge variant="success">{r.status}</Badge> },
-              ]}
-            />
-          </CardBody>
-        </Card>
-      )}
-
-      {pathname === "/yonetim/calisma-saatleri" && (
-        <Card>
-          <CardHeader title="Yönetilebilir Çalışma Saatleri (Demo)" />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.day}
-              data={MOCK_WORKING_HOURS}
-              columns={[
-                { key: "day", header: "Gün", render: (r) => <span className="font-semibold">{r.day}</span> },
-                { key: "rule", header: "Kural (TSİ)", render: (r) => r.rule },
-              ]}
-            />
-          </CardBody>
-        </Card>
-      )}
-
-      {(pathname === "/yonetim/destek-paketleri" || pathname === "/yonetim/ek-hizmetler") && (
-        <Card>
-          <CardHeader title={`${title} (Yönetici Fiyat/Kota Ayar Alanı · Demo)`} />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.slug}
-              data={MOCK_PACKAGES}
-              columns={[
-                { key: "name", header: "Paket", render: (r) => r.name },
-                { key: "lim", header: "Kapsam", render: (r) => r.pageLimitLabel },
-                { key: "price", header: "Fiyat", render: (r) => formatCurrencyTry(r.priceKurus) },
-              ]}
-            />
-          </CardBody>
-        </Card>
-      )}
-
-      {pathname === "/yonetim/guvenlik-kayitlari" && (
-        <Card>
-          <CardHeader title="Güvenlik ve İşlem Kayıtları" />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.id}
-              data={realAuditLogs}
-              columns={[
-                { key: "actor", header: "Aktör", render: (r) => r.actorUserId ?? "system" },
-                { key: "act", header: "Aksiyon", render: (r) => <span className="font-mono">{r.action}</span> },
-                { key: "tgt", header: "Hedef", render: (r) => `${r.targetType}:${r.targetId}` },
-                {
-                  key: "dt",
-                  header: "Zaman (TSİ)",
-                  render: (r) => formatDateTimeIstanbul(new Date(r.createdAt).toISOString()),
-                },
-              ]}
-            />
-          </CardBody>
-        </Card>
-      )}
-
-      {[
-        "/yonetim/destek-dakikalari",
-        "/yonetim/abonelikler",
-        "/yonetim/iptal-iadeler",
-        "/yonetim/dosyalar",
-        "/yonetim/bildirimler",
-        "/yonetim/yetkiler",
-        "/yonetim/ayarlar",
-      ].includes(pathname) && (
-        <>
-          <Alert variant="info" title={`${title} — Aşama 4 / 6 Modülü`}>
-            Bu yönetici ekranı tasarım iskeleti olarak hazırlanmıştır; canlı veri ve işlem kontrolleri
-            veritabanı ve ilgili entegrasyon aşamalarında bağlanacaktır.
-          </Alert>
+      <Card>
+        <CardHeader title={`${title} · Henüz Kullanılabilir Değil`} />
+        <CardBody>
           <EmptyState
-            title={`${title} (Örnek Görünüm)`}
-            description="Siyah-sarı tasarım sistemi ve rol bazlı yönetim düzeni içinde sonraki aşamalarda dinamik tablolar ve işlem butonlarıyla doldurulacaktır."
+            title="Sahte satış veya destek kaydı gösterilmiyor"
+            description="POK veri doğruluğu kuralı gereği gerçek Shopier ödemesi, randevu veya destek kaydı oluşmadan yapay satırlar üretilmez. Aktif Aşama 4 ekranları: Genel Bakış, Müşteriler, Web Tasarım Projeleri, Paketler, Yetkiler, Ayarlar ve Güvenlik Kayıtları."
           />
-        </>
-      )}
+        </CardBody>
+      </Card>
     </div>
   );
 }

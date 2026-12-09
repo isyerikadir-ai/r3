@@ -2,20 +2,14 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
 import { eq } from "drizzle-orm";
-import type Database from "better-sqlite3";
-import type { AppDatabase } from "~/server/db/client";
-import { accounts, sessions, users, verificationTokens } from "~/server/db/schema";
+import type { IDatabaseAdapter } from "~/server/db/ports";
 import { getLocalDatabase } from "~/server/db/client";
+import { accounts, sessions, users, verificationTokens } from "~/server/db/schema";
 import { getLocalEmailProvider, type IEmailProvider } from "~/server/services/email";
-import {
-  assignCustomerCodeAtomic,
-  storeEmailVerificationTokenHash,
-} from "~/server/services/customerCode";
 import { recordAuditLog } from "~/server/services/security";
 
 export interface AuthConfigOptions {
-  db: AppDatabase;
-  sqlite: Database.Database;
+  adapter: IDatabaseAdapter;
   emailProvider?: IEmailProvider;
   baseURL?: string;
   secret?: string;
@@ -34,16 +28,16 @@ export function resolveAuthBaseUrl(request?: Request): string {
 }
 
 /**
- * Better Auth örneğini fabrika deseniyle oluşturur (Aşama 7'de Workers env bağlamına uyumlu).
- * Not: Özel scryptSync override yapılmaz; Better Auth'ın yerleşik scrypt parola hashlemesi kullanılır.
+ * Better Auth örneğini fabrika deseniyle oluşturur.
+ * `IDatabaseAdapter` soyutlaması sayesinde yerel SQLite ve gelecek Cloudflare D1 ile uyumludur.
  */
 export function createAuthInstance({
-  db,
-  sqlite,
+  adapter,
   emailProvider = getLocalEmailProvider(),
   baseURL = resolveAuthBaseUrl(),
   secret = process.env.BETTER_AUTH_SECRET || DEFAULT_DEV_SECRET,
 }: AuthConfigOptions) {
+  const { db } = adapter;
   const isHttps = baseURL.startsWith("https://");
   const verificationExpiresInSec = 3600;
 
@@ -105,7 +99,7 @@ export function createAuthInstance({
     },
     session: {
       modelName: "sessions",
-      expiresIn: 60 * 60 * 24 * 7, // 7 gün
+      expiresIn: 60 * 60 * 24 * 7,
       updateAge: 60 * 60 * 24,
     },
     account: {
@@ -167,8 +161,7 @@ export function createAuthInstance({
         const origin = resolveAuthBaseUrl(request);
         const verifyUrl = `${origin}/eposta-dogrula?token=${encodeURIComponent(token)}`;
 
-        // Tek kullanımlık doğrulama için hash'lenmiş token kaydı oluştur
-        storeEmailVerificationTokenHash(sqlite, token, user.id, verificationExpiresInSec);
+        await adapter.storeEmailVerificationTokenHash(token, user.id, verificationExpiresInSec);
 
         const result = await emailProvider.send({
           to: user.email,
@@ -185,6 +178,7 @@ export function createAuthInstance({
             action: "EMAIL_VERIFICATION_SEND_FAILED",
             targetType: "user",
             targetId: user.id,
+            outcome: "failed",
             details: { errorCode: result.errorCode ?? "SEND_FAILED" },
             request,
           });
@@ -194,7 +188,7 @@ export function createAuthInstance({
         }
       },
       afterEmailVerification: async (user, request) => {
-        const customerCode = assignCustomerCodeAtomic(sqlite, user.id);
+        const customerCode = await adapter.assignCustomerCode(user.id);
         await recordAuditLog(db, {
           actorUserId: user.id,
           actorRole: "customer",
@@ -217,28 +211,25 @@ export function createAuthInstance({
     databaseHooks: {
       user: {
         create: {
-          before: async (user) => {
-            // Herkese açık kayıttan hiçbir zaman admin/support veya active durum atanamaz
-            return {
-              data: {
-                ...user,
-                role: "customer",
-                accountStatus: "pending_email",
-                mfaEnabled: false,
-              },
-            };
-          },
+          before: async (user) => ({
+            data: {
+              ...user,
+              role: "customer",
+              accountStatus: "pending_email",
+              mfaEnabled: false,
+            },
+          }),
         },
       },
       session: {
         create: {
           before: async (session) => {
-            const dbUser = await db.query.users?.findFirst?.({
-              where: eq(users.id, session.userId),
-            });
-            const row =
-              dbUser ??
-              (await db.select().from(users).where(eq(users.id, session.userId)).limit(1))[0];
+            const [row] = await db
+              .select()
+              .from(users)
+              .where(eq(users.id, session.userId))
+              .limit(1);
+
             if (!row) return false;
             if (!row.emailVerified || row.accountStatus === "pending_email") {
               throw new APIError("FORBIDDEN", {
@@ -256,6 +247,12 @@ export function createAuthInstance({
               });
             }
           },
+          after: async (session) => {
+            await db
+              .update(users)
+              .set({ lastLoginAt: new Date(), updatedAt: new Date() })
+              .where(eq(users.id, session.userId));
+          },
         },
       },
     },
@@ -268,8 +265,8 @@ let cachedAuthBaseUrl: string | null = null;
 export function getAuth(request?: Request) {
   const baseURL = resolveAuthBaseUrl(request);
   if (!cachedAuth || cachedAuthBaseUrl !== baseURL) {
-    const { db, sqlite } = getLocalDatabase();
-    cachedAuth = createAuthInstance({ db, sqlite, baseURL });
+    const { adapter } = getLocalDatabase();
+    cachedAuth = createAuthInstance({ adapter, baseURL });
     cachedAuthBaseUrl = baseURL;
   }
   return cachedAuth;

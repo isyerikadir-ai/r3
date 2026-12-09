@@ -2,9 +2,9 @@
 
 Bu depo, **POK.COM.TR** platformunun teknik şartnamelerini, mimari karar kayıtlarını (ADR) ve React Router v8 + TypeScript + Tailwind CSS v4 tabanlı yerel uygulamasını içerir.
 
-## Mevcut Durum: Aşama 3 (Gerçek Üyelik, E-posta Doğrulama ve Müşteri Paneli)
+## Mevcut Durum: Aşama 4 (Gerçek Yönetici Paneli ve Veritabanı Yönetimi)
 
-> **Not:** Cloudflare (Workers, D1, R2, Email Sending, Turnstile, DNS) ve gerçek Shopier entegrasyonu plan doğrultusunda sonraki aşamalarda bağlanacaktır. Aşama 3 ile birlikte **Better Auth + Drizzle ORM + kalıcı yerel SQLite (`better-sqlite3`)** tabanlı gerçek üyelik, tek kullanımlık e-posta doğrulama, şifre sıfırlama, atomik `M-100001` müşteri numarası üretimi ve oturum korumalı Müşteri Paneli aktif edilmiştir.
+> **Not:** Cloudflare (Workers, D1, R2, Email Sending, Turnstile, DNS), gerçek Shopier ödeme akışı ve WhatsApp API entegrasyonu plan doğrultusunda sonraki aşamalarda bağlanacaktır. Aşama 4 ile birlikte veritabanı erişim katmanı `IDatabaseAdapter` portunun arkasına ayrılmış (`better-sqlite3` yalnızca yerel adaptörde izole edilmiştir), 32 tablolu D1 uyumlu şema + eklemeli migration (`drizzle/0001_cooing_ben_parker.sql`) oluşturulmuş ve rol kontrollü gerçek Yönetici Paneli (`/yonetim/*`) devreye alınmıştır.
 
 ## Yerel Geliştirme ve Doğrulama Komutları
 
@@ -23,6 +23,9 @@ npm run dev
 # Veritabanı şema migration üretimi (şema değiştiğinde)
 npx drizzle-kit generate
 
+# İlk yönetici hesabını güvenli ortam değişkenleriyle oluşturma / yetkileme
+POK_ADMIN_EMAIL=admin@pok.com.tr POK_ADMIN_PASSWORD='...' npm run admin:bootstrap
+
 # Tip kontrolü, lint, testler ve üretim derlemesi
 npm run typecheck
 npm run lint
@@ -35,8 +38,9 @@ npm run build
 ## Proje Yapısı
 
 - `app/styles/tokens.css` & `app/app.css` — Siyah-sarı (`#0B0B0B`, `#171717`, `#222222`, `#FFD400`) tasarım tokenları
-- `app/server/db/` & `drizzle/` — D1 uyumlu Drizzle SQLite şeması (`users`, `sessions`, `accounts`, `verification_tokens`, `roles`, `customer_sequences`, `customers`, `consent_records`, `audit_logs`) ve SQL migration dosyaları
-- `app/server/auth/` & `app/server/services/` — Better Auth yapılandırması, `EmailService`, atomik `M-100001` üretici, Turnstile/RateLimit arayüzleri ve güvenlik yardımcıları
+- `app/server/db/` & `drizzle/` — `IDatabaseAdapter` portu, izole yerel adaptör (`app/server/db/adapters/localSqlite.ts`), 32 tablolu D1 uyumlu Drizzle şeması ve eklemeli SQL migration dosyaları (`0000_...`, `0001_...`)
+- `app/server/repositories/` — Müşteri, paket/fiyat snapshot, web tasarım projesi, sistem ayarları ve dashboard/audit repository katmanı
+- `app/server/auth/` & `app/server/services/` — Better Auth yapılandırması, tekil RBAC otoritesi (`rbac.ts`), kontrollü admin bootstrap (`adminSeed.ts`), `EmailService`, atomik `M-100001` üretici ve güvenlik yardımcıları
 - `app/components/ui/` — Ortak tasarım sistemi bileşenleri
 - `app/components/layout/` — `Header`, `Navigation`, `Footer`, `PublicLayout`, `ResponsiveSidebar`, `DashboardLayout`
 - `app/routes/` — Herkese açık sayfalar, `/kayit`, `/giris`, `/eposta-dogrula`, `/sifremi-unuttum`, `/sifre-sifirla`, oturum korumalı `/panel/*` ve rol kontrollü `/yonetim/*`
@@ -68,3 +72,5 @@ npm run build
 - [ADR-006](docs/adr/ADR-006-shopier-manual-renewal-and-server-verification.md) — Shopier sunucu doğrulaması ve yenileme
 - [ADR-007](docs/adr/ADR-007-black-yellow-design-system.md) — Siyah-sarı tasarım kimliği
 - [ADR-008](docs/adr/ADR-008-local-first-development-and-service-abstraction.md) — Yerel öncelikli geliştirme sırası
+- [ADR-009](docs/adr/ADR-009-local-sqlite-drizzle-better-auth.md) — Yerel SQLite + Drizzle + Better Auth uyumluluğu
+- [ADR-010](docs/adr/ADR-010-rbac-vs-better-auth-admin-and-db-portability.md) — Tekil RBAC otoritesi ve D1 veritabanı taşınabilirliği

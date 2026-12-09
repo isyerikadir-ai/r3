@@ -237,7 +237,7 @@ describe("POK Aşama 3 — Gerçek Üyelik, Doğrulama, Oturum ve Güvenlik Test
     const verifyUrl = sent[0]!.actionUrl;
     const token = new URL(verifyUrl).searchParams.get("token")!;
 
-    const { db, sqlite } = getLocalDatabase();
+    const { db, adapter } = getLocalDatabase();
     const tokenRows = await db.select().from(verificationTokens);
     expect(tokenRows.length).toBeGreaterThanOrEqual(1);
     for (const row of tokenRows) {
@@ -280,25 +280,16 @@ describe("POK Aşama 3 — Gerçek Üyelik, Doğrulama, Oturum ve Güvenlik Test
     expect(reused.message).toContain("daha önce kullanılmış");
 
     // 9. Süresi dolmuş token reddi
-    await db.insert(verificationTokens).values({
-      id: "expired-test-id",
-      identifier: "email-verify:0000000000000000000000000000000000000000000000000000000000000000",
-      value: "user-x",
-      expiresAt: new Date(Date.now() - 10_000),
-      usedAt: null,
-    });
-    // Süresi geçmiş satır için doğrudan hash eşlemesi
-    sqlite
-      .prepare(`UPDATE verification_tokens SET expires_at = ? WHERE id = 'expired-test-id'`)
-      .run(Date.now() - 5_000);
     const { sha256Hex } = await import("~/server/services/security");
     const expiredRaw = "expired-raw-token";
-    sqlite
-      .prepare(
-        `INSERT INTO verification_tokens (id, identifier, value, expires_at, used_at) VALUES (?, ?, ?, ?, NULL)`,
-      )
-      .run("exp-2", `email-verify:${sha256Hex(expiredRaw)}`, "u1", Date.now() - 5_000);
-    const expCheck = consumeEmailVerificationTokenHash(sqlite, expiredRaw);
+    await db.insert(verificationTokens).values({
+      id: "exp-2",
+      identifier: `email-verify:${sha256Hex(expiredRaw)}`,
+      value: "u1",
+      expiresAt: new Date(Date.now() - 5_000),
+      usedAt: null,
+    });
+    const expCheck = await consumeEmailVerificationTokenHash(adapter, expiredRaw);
     expect(expCheck.status).toBe("expired");
   });
 
@@ -405,7 +396,7 @@ describe("POK Aşama 3 — Gerçek Üyelik, Doğrulama, Oturum ve Güvenlik Test
   });
 
   it("16-18 & 20. Müşteri numarası çakışma testi, IDOR koruması, yetkisiz admin engeli ve veritabanı kalıcılığı", async () => {
-    const { db, sqlite } = getLocalDatabase();
+    const { db, adapter } = getLocalDatabase();
 
     // 16. 10 kullanıcı için atomik müşteri no üretimi (çakışmasız sıralı)
     const generated: string[] = [];
@@ -421,13 +412,13 @@ describe("POK Aşama 3 — Gerçek Üyelik, Doğrulama, Oturum ve Güvenlik Test
         role: "customer",
         accountStatus: "active",
       });
-      generated.push(assignCustomerCodeAtomic(sqlite, uid));
+      generated.push(await assignCustomerCodeAtomic(adapter, uid));
     }
     expect(new Set(generated).size).toBe(10);
     expect(generated[0]).toBe("M-100001");
     expect(generated[9]).toBe("M-100010");
     // Aynı kullanıcı için tekrar çağrıldığında yeni numara üretmez
-    expect(assignCustomerCodeAtomic(sqlite, "u-seq-1")).toBe("M-100001");
+    expect(await assignCustomerCodeAtomic(adapter, "u-seq-1")).toBe("M-100001");
 
     // 17. Müşteriler arası veri erişim engeli (IDOR) + 18. Yetkisiz admin engeli
     await registerAndVerifyUser("musteriA@example.com");
@@ -497,7 +488,7 @@ describe("POK Aşama 3 — Gerçek Üyelik, Doğrulama, Oturum ve Güvenlik Test
     const reopened = createDatabaseBundle(dbFile);
     const persistedCustomers = await reopened.db.select().from(customers);
     expect(persistedCustomers.length).toBeGreaterThanOrEqual(12);
-    reopened.sqlite.close();
+    reopened.adapter.close();
   });
 
   it("19b. E-posta gönderimi başarısız olursa hesap aktif veya doğrulanmış olarak işaretlenmez", async () => {

@@ -179,7 +179,9 @@ export function DashboardLayout({
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <Badge variant="brand">{headerBadge}</Badge>
+            <span className="hidden sm:inline-flex">
+              <Badge variant="brand">{headerBadge}</Badge>
+            </span>
             {headerActions}
           </div>
         </header>

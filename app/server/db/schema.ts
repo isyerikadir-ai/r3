@@ -9,10 +9,20 @@ import {
 
 export type AccountStatus = "pending_email" | "active" | "suspended" | "deleted";
 export type AppRoleCode = "customer" | "support" | "admin";
+export type ProjectStatus =
+  | "brief_pending"
+  | "reviewing"
+  | "designing"
+  | "preview_ready"
+  | "revision_pending"
+  | "revision_in_progress"
+  | "approval_pending"
+  | "published"
+  | "delivered"
+  | "cancelled";
 
 /**
  * Better Auth `user` modeli ile birleştirilmiş kullanıcı tablosu.
- * Gereksiz ikinci bir users tablosu oluşturulmaz.
  */
 export const users = sqliteTable(
   "users",
@@ -27,6 +37,10 @@ export const users = sqliteTable(
     role: text("role").$type<AppRoleCode>().notNull().default("customer"),
     accountStatus: text("account_status").$type<AccountStatus>().notNull().default("pending_email"),
     mfaEnabled: integer("mfa_enabled", { mode: "boolean" }).notNull().default(false),
+    suspendedReason: text("suspended_reason"),
+    suspendedAt: integer("suspended_at", { mode: "timestamp_ms" }),
+    deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
+    lastLoginAt: integer("last_login_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
@@ -37,9 +51,6 @@ export const users = sqliteTable(
   (table) => [index("idx_users_status").on(table.accountStatus)],
 );
 
-/**
- * Better Auth `session` modeli.
- */
 export const sessions = sqliteTable(
   "sessions",
   {
@@ -61,9 +72,6 @@ export const sessions = sqliteTable(
   (table) => [index("idx_sessions_user_expires").on(table.userId, table.expiresAt)],
 );
 
-/**
- * Better Auth `account` modeli (parola hash'i ve sağlayıcı kimlikleri).
- */
 export const accounts = sqliteTable(
   "accounts",
   {
@@ -93,9 +101,6 @@ export const accounts = sqliteTable(
   ],
 );
 
-/**
- * Better Auth `verification` modeli + tek kullanımlık e-posta doğrulama hash kayıtları.
- */
 export const verificationTokens = sqliteTable(
   "verification_tokens",
   {
@@ -114,22 +119,17 @@ export const verificationTokens = sqliteTable(
   (table) => [index("idx_verification_identifier").on(table.identifier)],
 );
 
-/**
- * Sistem rolleri (`customer`, `support`, `admin`).
- */
 export const roles = sqliteTable("roles", {
   id: text("id").primaryKey(),
   code: text("code").$type<AppRoleCode>().notNull().unique(),
   name: text("name").notNull(),
   description: text("description"),
+  permissionsJson: text("permissions_json"),
   createdAt: integer("created_at", { mode: "timestamp_ms" })
     .notNull()
     .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
 });
 
-/**
- * Atomik müşteri numarası sayacı (ör. M-100001).
- */
 export const customerSequences = sqliteTable("customer_sequences", {
   key: text("key").primaryKey(),
   prefix: text("prefix").notNull().default("M-"),
@@ -139,9 +139,6 @@ export const customerSequences = sqliteTable("customer_sequences", {
     .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
 });
 
-/**
- * Doğrulanmış müşteriler ve benzersiz müşteri numaraları.
- */
 export const customers = sqliteTable(
   "customers",
   {
@@ -163,9 +160,6 @@ export const customers = sqliteTable(
   (table) => [index("idx_customers_code").on(table.customerCode)],
 );
 
-/**
- * KVKK, Hizmet Şartları ve Pazarlama açık rıza kayıtları (ayrı tutulur).
- */
 export const consentRecords = sqliteTable(
   "consent_records",
   {
@@ -183,9 +177,6 @@ export const consentRecords = sqliteTable(
   (table) => [index("idx_consent_user_type").on(table.userId, table.consentType)],
 );
 
-/**
- * Güvenlik ve denetim kayıtları.
- */
 export const auditLogs = sqliteTable(
   "audit_logs",
   {
@@ -195,6 +186,8 @@ export const auditLogs = sqliteTable(
     action: text("action").notNull(),
     targetType: text("target_type").notNull(),
     targetId: text("target_id").notNull(),
+    outcome: text("outcome").notNull().default("success"),
+    description: text("description"),
     detailsJson: text("details_json"),
     ipHash: text("ip_hash"),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
@@ -203,3 +196,446 @@ export const auditLogs = sqliteTable(
   },
   (table) => [index("idx_audit_action_created").on(table.action, table.createdAt)],
 );
+
+// ============================================================================
+// Aşama 4 Domain & Gelecek Aşama Tabloları (D1 Uyumlu SQLite)
+// ============================================================================
+
+export const serviceCategories = sqliteTable("service_categories", {
+  id: text("id").primaryKey(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  description: text("description"),
+  sortOrder: integer("sort_order").notNull().default(0),
+  isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+});
+
+export const serviceProducts = sqliteTable(
+  "service_products",
+  {
+    id: text("id").primaryKey(),
+    categoryId: text("category_id")
+      .notNull()
+      .references(() => serviceCategories.id, { onDelete: "restrict" }),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    description: text("description").notNull(),
+    priceKurus: integer("price_kurus"),
+    currency: text("currency").notNull().default("TRY"),
+    vatDisplayMode: text("vat_display_mode").notNull().default("excluded_note"),
+    revisionLimit: integer("revision_limit"),
+    pageLimit: integer("page_limit"),
+    supportMinutes: integer("support_minutes"),
+    extraMinutesAmount: integer("extra_minutes_amount"),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    shopierProductRef: text("shopier_product_ref"),
+    sortOrder: integer("sort_order").notNull().default(0),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [index("idx_products_category_active").on(table.categoryId, table.isActive)],
+);
+
+export const serviceFeatures = sqliteTable(
+  "service_features",
+  {
+    id: text("id").primaryKey(),
+    productId: text("product_id")
+      .notNull()
+      .references(() => serviceProducts.id, { onDelete: "cascade" }),
+    featureType: text("feature_type").$type<"included" | "excluded">().notNull(),
+    text: text("text").notNull(),
+    sortOrder: integer("sort_order").notNull().default(0),
+  },
+  (table) => [index("idx_features_product").on(table.productId, table.featureType)],
+);
+
+export const serviceProductSnapshots = sqliteTable(
+  "service_product_snapshots",
+  {
+    id: text("id").primaryKey(),
+    productId: text("product_id").references(() => serviceProducts.id, { onDelete: "set null" }),
+    orderId: text("order_id"),
+    name: text("name").notNull(),
+    description: text("description").notNull(),
+    priceKurus: integer("price_kurus"),
+    currency: text("currency").notNull().default("TRY"),
+    vatDisplayMode: text("vat_display_mode").notNull(),
+    scopeJson: text("scope_json").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [index("idx_snapshot_order").on(table.orderId)],
+);
+
+export const shopierOrders = sqliteTable(
+  "shopier_orders",
+  {
+    id: text("id").primaryKey(),
+    orderCode: text("order_code").notNull().unique(),
+    customerId: text("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "restrict" }),
+    productSnapshotId: text("product_snapshot_id")
+      .notNull()
+      .references(() => serviceProductSnapshots.id, { onDelete: "restrict" }),
+    shopierOrderId: text("shopier_order_id").unique(),
+    amountKurus: integer("amount_kurus"),
+    currency: text("currency").notNull().default("TRY"),
+    paymentStatus: text("payment_status").notNull().default("pending"),
+    fulfillmentStatus: text("fulfillment_status").notNull().default("awaiting_payment"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+    paidAt: integer("paid_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [index("idx_orders_customer").on(table.customerId, table.createdAt)],
+);
+
+export const payments = sqliteTable(
+  "payments",
+  {
+    id: text("id").primaryKey(),
+    orderId: text("order_id")
+      .notNull()
+      .references(() => shopierOrders.id, { onDelete: "restrict" }),
+    provider: text("provider").notNull().default("shopier"),
+    providerPaymentId: text("provider_payment_id").unique(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    amountKurus: integer("amount_kurus").notNull(),
+    currency: text("currency").notNull().default("TRY"),
+    status: text("status").notNull(),
+    verifiedAt: integer("verified_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [index("idx_payments_order").on(table.orderId)],
+);
+
+export const refunds = sqliteTable(
+  "refunds",
+  {
+    id: text("id").primaryKey(),
+    paymentId: text("payment_id")
+      .notNull()
+      .references(() => payments.id, { onDelete: "restrict" }),
+    orderId: text("order_id")
+      .notNull()
+      .references(() => shopierOrders.id, { onDelete: "restrict" }),
+    amountKurus: integer("amount_kurus").notNull(),
+    reason: text("reason").notNull(),
+    status: text("status").notNull().default("requested"),
+    processedBy: text("processed_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+    completedAt: integer("completed_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [index("idx_refunds_order").on(table.orderId, table.status)],
+);
+
+export const projects = sqliteTable(
+  "projects",
+  {
+    id: text("id").primaryKey(),
+    projectCode: text("project_code").notNull().unique(),
+    customerId: text("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "restrict" }),
+    customerCode: text("customer_code").notNull(),
+    orderId: text("order_id").references(() => shopierOrders.id, { onDelete: "set null" }),
+    title: text("title").notNull(),
+    status: text("status").$type<ProjectStatus>().notNull().default("brief_pending"),
+    notes: text("notes"),
+    deliveredAt: integer("delivered_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [index("idx_projects_customer_status").on(table.customerId, table.status)],
+);
+
+export const projectBriefs = sqliteTable("project_briefs", {
+  id: text("id").primaryKey(),
+  projectId: text("project_id")
+    .notNull()
+    .unique()
+    .references(() => projects.id, { onDelete: "cascade" }),
+  siteName: text("site_name").notNull(),
+  sector: text("sector"),
+  briefJson: text("brief_json").notNull(),
+  submittedAt: integer("submitted_at", { mode: "timestamp_ms" })
+    .notNull()
+    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+});
+
+export const projectStatusHistory = sqliteTable(
+  "project_status_history",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    fromStatus: text("from_status"),
+    toStatus: text("to_status").notNull(),
+    changedByUserId: text("changed_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    note: text("note"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [index("idx_project_history_proj").on(table.projectId, table.createdAt)],
+);
+
+export const projectFiles = sqliteTable(
+  "project_files",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    fileName: text("file_name").notNull(),
+    storageKey: text("storage_key").notNull().unique(),
+    mimeType: text("mime_type").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    uploadedByUserId: text("uploaded_by_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [index("idx_project_files_proj").on(table.projectId)],
+);
+
+export const revisions = sqliteTable(
+  "revisions",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    revisionNo: integer("revision_no").notNull(),
+    requestNotes: text("request_notes").notNull(),
+    status: text("status").notNull().default("requested"),
+    responseNotes: text("response_notes"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+    completedAt: integer("completed_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [uniqueIndex("uq_revisions_proj_no").on(table.projectId, table.revisionNo)],
+);
+
+export const supportTickets = sqliteTable(
+  "support_tickets",
+  {
+    id: text("id").primaryKey(),
+    ticketCode: text("ticket_code").notNull().unique(),
+    customerId: text("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "restrict" }),
+    source: text("source").notNull().default("panel"),
+    category: text("category").notNull(),
+    subject: text("subject").notNull(),
+    description: text("description").notNull(),
+    priority: text("priority").notNull().default("normal"),
+    status: text("status").notNull().default("new"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+    closedAt: integer("closed_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [index("idx_tickets_customer_status").on(table.customerId, table.status)],
+);
+
+export const ticketMessages = sqliteTable(
+  "ticket_messages",
+  {
+    id: text("id").primaryKey(),
+    ticketId: text("ticket_id")
+      .notNull()
+      .references(() => supportTickets.id, { onDelete: "cascade" }),
+    senderUserId: text("sender_user_id").references(() => users.id, { onDelete: "set null" }),
+    senderRole: text("sender_role").notNull(),
+    body: text("body").notNull(),
+    isInternalNote: integer("is_internal_note", { mode: "boolean" }).notNull().default(false),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [index("idx_ticket_messages_ticket").on(table.ticketId, table.createdAt)],
+);
+
+export const subscriptions = sqliteTable(
+  "subscriptions",
+  {
+    id: text("id").primaryKey(),
+    customerId: text("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "restrict" }),
+    productId: text("product_id")
+      .notNull()
+      .references(() => serviceProducts.id, { onDelete: "restrict" }),
+    lastOrderId: text("last_order_id").references(() => shopierOrders.id, { onDelete: "set null" }),
+    periodStartUtc: integer("period_start_utc", { mode: "timestamp_ms" }).notNull(),
+    periodEndUtc: integer("period_end_utc", { mode: "timestamp_ms" }).notNull(),
+    status: text("status").notNull().default("active"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [index("idx_subscriptions_customer").on(table.customerId, table.status)],
+);
+
+export const supportEntitlements = sqliteTable(
+  "support_entitlements",
+  {
+    id: text("id").primaryKey(),
+    customerId: text("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "restrict" }),
+    subscriptionId: text("subscription_id").references(() => subscriptions.id, { onDelete: "set null" }),
+    orderId: text("order_id").references(() => shopierOrders.id, { onDelete: "set null" }),
+    totalMinutes: integer("total_minutes").notNull(),
+    usedMinutes: integer("used_minutes").notNull().default(0),
+    validFromUtc: integer("valid_from_utc", { mode: "timestamp_ms" }).notNull(),
+    validUntilUtc: integer("valid_until_utc", { mode: "timestamp_ms" }),
+    status: text("status").notNull().default("active"),
+  },
+  (table) => [index("idx_entitlements_customer").on(table.customerId, table.status)],
+);
+
+export const availabilityRules = sqliteTable("availability_rules", {
+  id: text("id").primaryKey(),
+  dayOfWeek: integer("day_of_week").notNull(),
+  isOpen: integer("is_open", { mode: "boolean" }).notNull().default(true),
+  startTimeTr: text("start_time_tr"),
+  endTimeTr: text("end_time_tr"),
+  slotDurationMin: integer("slot_duration_min").notNull().default(30),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+});
+
+export const blockedSlots = sqliteTable(
+  "blocked_slots",
+  {
+    id: text("id").primaryKey(),
+    startUtc: integer("start_utc", { mode: "timestamp_ms" }).notNull(),
+    endUtc: integer("end_utc", { mode: "timestamp_ms" }).notNull(),
+    reason: text("reason"),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [index("idx_blocked_slots_range").on(table.startUtc, table.endUtc)],
+);
+
+export const appointments = sqliteTable(
+  "appointments",
+  {
+    id: text("id").primaryKey(),
+    customerId: text("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "restrict" }),
+    ticketId: text("ticket_id").references(() => supportTickets.id, { onDelete: "set null" }),
+    startUtc: integer("start_utc", { mode: "timestamp_ms" }).notNull(),
+    endUtc: integer("end_utc", { mode: "timestamp_ms" }).notNull(),
+    durationMin: integer("duration_min").notNull().default(30),
+    status: text("status").notNull().default("confirmed"),
+    anydeskConsent: integer("anydesk_consent", { mode: "boolean" }).notNull().default(false),
+    notes: text("notes"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [index("idx_appointments_customer_start").on(table.customerId, table.startUtc)],
+);
+
+export const supportSessions = sqliteTable(
+  "support_sessions",
+  {
+    id: text("id").primaryKey(),
+    ticketId: text("ticket_id")
+      .notNull()
+      .references(() => supportTickets.id, { onDelete: "cascade" }),
+    customerId: text("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "restrict" }),
+    agentUserId: text("agent_user_id").references(() => users.id, { onDelete: "set null" }),
+    channel: text("channel").notNull().default("anydesk"),
+    startedAtUtc: integer("started_at_utc", { mode: "timestamp_ms" }).notNull(),
+    endedAtUtc: integer("ended_at_utc", { mode: "timestamp_ms" }),
+    activeMinutes: integer("active_minutes").notNull().default(0),
+    problemSummary: text("problem_summary"),
+    resolutionSummary: text("resolution_summary"),
+    status: text("status").notNull().default("active"),
+  },
+  (table) => [index("idx_support_sessions_customer").on(table.customerId, table.startedAtUtc)],
+);
+
+export const supportUsage = sqliteTable(
+  "support_usage",
+  {
+    id: text("id").primaryKey(),
+    entitlementId: text("entitlement_id")
+      .notNull()
+      .references(() => supportEntitlements.id, { onDelete: "restrict" }),
+    customerId: text("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "restrict" }),
+    sessionId: text("session_id").references(() => supportSessions.id, { onDelete: "set null" }),
+    deltaMinutes: integer("delta_minutes").notNull(),
+    reasonType: text("reason_type").notNull(),
+    note: text("note"),
+    actorUserId: text("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [index("idx_support_usage_customer").on(table.customerId, table.createdAt)],
+);
+
+export const notifications = sqliteTable(
+  "notifications",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
+    channel: text("channel").notNull(),
+    templateKey: text("template_key").notNull(),
+    status: text("status").notNull(),
+    errorCode: text("error_code"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [index("idx_notifications_user").on(table.userId, table.createdAt)],
+);
+
+export const systemSettings = sqliteTable("system_settings", {
+  key: text("key").primaryKey(),
+  valueJson: text("value_json").notNull(),
+  isPublic: integer("is_public", { mode: "boolean" }).notNull().default(false),
+  updatedByUserId: text("updated_by_user_id").references(() => users.id, { onDelete: "set null" }),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+    .notNull()
+    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+});

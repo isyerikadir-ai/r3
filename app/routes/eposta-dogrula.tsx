@@ -30,8 +30,8 @@ export async function loader({ request }: LoaderFunctionArgs) {
     };
   }
 
-  const { sqlite, db } = getLocalDatabase();
-  const consumed = consumeEmailVerificationTokenHash(sqlite, token);
+  const { adapter, db } = getLocalDatabase();
+  const consumed = await consumeEmailVerificationTokenHash(adapter, token);
 
   if (consumed.status === "already_used") {
     return {

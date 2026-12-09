@@ -63,6 +63,8 @@ export async function recordAuditLog(
     action: string;
     targetType: string;
     targetId: string;
+    outcome?: "success" | "failed" | "denied";
+    description?: string | null;
     details?: Record<string, unknown>;
     request?: Request;
   },
@@ -74,6 +76,8 @@ export async function recordAuditLog(
     action: params.action,
     targetType: params.targetType,
     targetId: params.targetId,
+    outcome: params.outcome ?? "success",
+    description: params.description ?? null,
     detailsJson: params.details ? JSON.stringify(params.details) : null,
     ipHash: params.request ? hashClientIp(params.request) : null,
   });
