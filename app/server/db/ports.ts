@@ -71,5 +71,18 @@ export interface IDatabaseAdapter {
   consumeEmailVerificationTokenHash(
     rawToken: string,
   ): Promise<{ status: TokenConsumeStatus; userId?: string }>;
+  consumeRateLimitBucket(
+    bucketKey: string,
+    maxRequests: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }>;
+  claimTurnstileTokenHash(params: {
+    tokenHash: string;
+    action: string;
+    hostname: string | null;
+    ttlMs: number;
+  }): Promise<"claimed" | "already_used">;
+  releaseTurnstileTokenHash(tokenHash: string): Promise<void>;
+  pruneExpiredTurnstileTokens(): Promise<number>;
   close(): void;
 }

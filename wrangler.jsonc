@@ -8,6 +8,7 @@
   "observability": {
     "enabled": true
   },
+  // ÖNEMLİ: Uzak deploy öncesi `npx wrangler d1 create pok-staging` çıktısındaki gerçek database_id ile değiştirin.
   "d1_databases": [
     {
       "binding": "DB",
@@ -33,7 +34,8 @@
     "CLOUDFLARE_EMAIL_FROM": "",
     "CLOUDFLARE_EMAIL_VERIFIED_RECIPIENTS": "",
     "TURNSTILE_SITE_KEY": "",
-    "POK_TURNSTILE_ENFORCE": "false",
+    "TURNSTILE_ALLOWED_HOSTNAMES": "pok.com.tr,pok-com-tr-staging.workers.dev,localhost",
+    "POK_TURNSTILE_ENFORCE": "true",
     "R2_MAX_UPLOAD_BYTES": "5242880",
     "SHOPIER_WEBHOOK_ENFORCE_HTTPS": "true",
     "SHOPIER_API_BASE_URL": "https://api.shopier.com/v1"

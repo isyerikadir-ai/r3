@@ -11,7 +11,7 @@ import {
   type CloudflareEmailMode,
 } from "~/server/services/email";
 import { R2PrivateStorageAdapter } from "~/server/services/privateFiles";
-import { InMemoryRateLimiter } from "~/server/services/securityPorts";
+import { PersistentAdapterRateLimiter } from "~/server/services/securityPorts";
 import { CloudflareTurnstileVerifier } from "~/server/services/turnstile";
 
 import * as build from "virtual:react-router/server-build";
@@ -36,6 +36,7 @@ export interface WorkerEnv {
   CLOUDFLARE_EMAIL_VERIFIED_RECIPIENTS?: string;
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
+  TURNSTILE_ALLOWED_HOSTNAMES?: string;
   POK_TURNSTILE_ENFORCE?: string;
   R2_MAX_UPLOAD_BYTES?: string;
   BETTER_AUTH_SECRET?: string;
@@ -46,22 +47,7 @@ export interface WorkerEnv {
   SHOPIER_API_BASE_URL?: string;
 }
 
-declare module "react-router" {
-  export interface AppLoadContext {
-    cloudflare: {
-      env: WorkerEnv;
-      ctx: {
-        waitUntil: (promise: Promise<unknown>) => void;
-        passThroughOnException: () => void;
-      };
-    };
-  }
-}
-
 const requestHandler = createRequestHandler(build, "production");
-
-// İstek başına hız sınırlayıcı yalnızca bellek içi geçici pencere tutar (DB veya sır tutmaz).
-const workerRateLimiter = new InMemoryRateLimiter();
 
 function buildPerRequestRuntime(env: WorkerEnv, ctx: ExecutionContext): RequestRuntime {
   const emailMode: CloudflareEmailMode =
@@ -83,20 +69,36 @@ function buildPerRequestRuntime(env: WorkerEnv, ctx: ExecutionContext): RequestR
       })
     : new UnavailableEmailProvider();
 
+  const adapter = new D1DatabaseAdapter(env.DB, "cloudflare-d1");
+  const stage = (env.POK_STAGE || "staging").trim().toLowerCase();
+  const allowedHostnames = (env.TURNSTILE_ALLOWED_HOSTNAMES ?? "")
+    .split(",")
+    .map((h) => h.trim())
+    .filter(Boolean);
+
   return {
-    adapter: new D1DatabaseAdapter(env.DB, "cloudflare-d1"),
+    adapter,
     emailProvider,
     storage: new R2PrivateStorageAdapter(env.FILES),
+    // Staging ve production Worker ortamlarında Turnstile fail-closed çalışır;
+    // D1 `turnstile_used_tokens` üzerinden tekil SHA-256 tekrar kullanım engeli uygular.
     turnstile: new CloudflareTurnstileVerifier({
       secretKey: env.TURNSTILE_SECRET_KEY,
-      enforceWhenUnconfigured: env.POK_TURNSTILE_ENFORCE === "true",
+      stage,
+      enforceWhenUnconfigured: env.POK_TURNSTILE_ENFORCE !== "false",
+      allowLocalBypass: false,
+      allowedHostnames,
+      adapter,
     }),
-    rateLimiter: workerRateLimiter,
+    // Worker modül kapsamında global Map kullanmaz; D1 `rate_limit_buckets` ile tüm isolate'lar arasında kalıcıdır.
+    rateLimiter: new PersistentAdapterRateLimiter(adapter),
     secrets: {
+      POK_STAGE: env.POK_STAGE,
       BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET,
       BETTER_AUTH_URL: env.BETTER_AUTH_URL,
       TURNSTILE_SITE_KEY: env.TURNSTILE_SITE_KEY,
       TURNSTILE_SECRET_KEY: env.TURNSTILE_SECRET_KEY,
+      TURNSTILE_ALLOWED_HOSTNAMES: env.TURNSTILE_ALLOWED_HOSTNAMES,
       POK_TURNSTILE_ENFORCE: env.POK_TURNSTILE_ENFORCE,
       R2_MAX_UPLOAD_BYTES: env.R2_MAX_UPLOAD_BYTES,
       SHOPIER_PAT: env.SHOPIER_PAT,
@@ -128,7 +130,10 @@ export default {
         return requestHandler(request, contextProvider);
       });
     } catch (error) {
-      console.error("[POK WORKER] İşlenmeyen istek hatası:", error instanceof Error ? error.name : "UnknownError");
+      console.error(
+        "[POK WORKER] İşlenmeyen istek hatası:",
+        error instanceof Error ? error.name : "UnknownError",
+      );
       return new Response("Sunucu tarafında geçici bir hata oluştu.", { status: 500 });
     }
   },

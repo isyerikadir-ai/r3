@@ -61,6 +61,7 @@ export async function action({ request }: ActionFunctionArgs) {
   const turnstile = await getTurnstileVerifier().verify(
     formData.get("cf-turnstile-response")?.toString(),
     ip,
+    { expectedAction: "public_inquiry", request },
   );
   if (!turnstile.success) {
     return { error: "Bot doğrulaması başarısız oldu." };

@@ -1,6 +1,9 @@
 # Yerel Wrangler / Workers sırları örneği (gerçek değerler yalnızca Git dışı .dev.vars veya Workers Secrets içinde saklanır)
 BETTER_AUTH_SECRET="yerel-staging-testi-icin-en-az-32-karakter-degistirin"
 BETTER_AUTH_URL="http://localhost:8787"
+TURNSTILE_SITE_KEY=""
 TURNSTILE_SECRET_KEY=""
+TURNSTILE_ALLOWED_HOSTNAMES="pok.com.tr,pok-com-tr-staging.workers.dev,localhost"
+POK_TURNSTILE_ENFORCE="true"
 SHOPIER_PAT=""
 SHOPIER_WEBHOOK_TOKEN=""

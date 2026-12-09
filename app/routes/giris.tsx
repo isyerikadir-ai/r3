@@ -7,7 +7,7 @@ import { getAuth } from "~/server/auth/auth";
 import { getAuthenticatedContext } from "~/server/auth/session";
 import { getLocalDatabase } from "~/server/db/client";
 import { users } from "~/server/db/schema";
-import { assertSameOrigin, getClientIp, recordAuditLog } from "~/server/services/security";
+import { assertSameOrigin, getClientIp, recordAuditLog, sha256Hex } from "~/server/services/security";
 import { getRateLimiter, getTurnstileSiteKey, getTurnstileVerifier } from "~/server/services/securityPorts";
 import { eq } from "drizzle-orm";
 
@@ -61,6 +61,7 @@ export async function action({ request }: ActionFunctionArgs): Promise<LoginActi
   const turnstile = await getTurnstileVerifier().verify(
     formData.get("cf-turnstile-response")?.toString(),
     ip,
+    { expectedAction: "login", request },
   );
   if (!turnstile.success) {
     return { formError: "Bot doğrulaması başarısız oldu." };
@@ -98,6 +99,17 @@ export async function action({ request }: ActionFunctionArgs): Promise<LoginActi
   if (password.length < 1) fieldErrors.password = "Lütfen şifrenizi girin.";
   if (Object.keys(fieldErrors).length > 0) {
     return { fieldErrors };
+  }
+
+  const acctRate = await getRateLimiter().consume(
+    `login-acct:${sha256Hex(email).slice(0, 16)}`,
+    15,
+    60_000,
+  );
+  if (!acctRate.allowed) {
+    return {
+      formError: `Bu hesap için çok fazla deneme yapıldı. ${acctRate.retryAfterSeconds} saniye sonra tekrar deneyin.`,
+    };
   }
 
   const res = await auth.api.signInEmail({

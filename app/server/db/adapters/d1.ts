@@ -663,6 +663,114 @@ export class D1DatabaseAdapter implements IDatabaseAdapter {
     return { status: "valid", userId: row.value };
   }
 
+  async consumeRateLimitBucket(
+    bucketKey: string,
+    maxRequests: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> {
+    const now = Date.now();
+    const nextResetAt = now + windowMs;
+    const upsertStmt = this.d1
+      .prepare(
+        `INSERT INTO rate_limit_buckets (bucket_key, count, reset_at_ms, updated_at_ms)
+         VALUES (?, 1, ?, ?)
+         ON CONFLICT(bucket_key) DO UPDATE SET
+           count = CASE
+             WHEN rate_limit_buckets.reset_at_ms <= ? THEN 1
+             ELSE rate_limit_buckets.count + 1
+           END,
+           reset_at_ms = CASE
+             WHEN rate_limit_buckets.reset_at_ms <= ? THEN excluded.reset_at_ms
+             ELSE rate_limit_buckets.reset_at_ms
+           END,
+           updated_at_ms = ?
+         RETURNING count, reset_at_ms`,
+      )
+      .bind(bucketKey, nextResetAt, now, now, now, now);
+
+    // Eski kova kayıtlarının süresiz büyümesini önlemek için periyodik TTL temizliği yapılır.
+    if (Math.random() < 0.05) {
+      const results = await this.d1.batch([
+        this.d1.prepare(`DELETE FROM rate_limit_buckets WHERE reset_at_ms < ?`).bind(now),
+        upsertStmt,
+      ]);
+      const row = results[1]?.results?.[0] as { count: number; reset_at_ms: number } | undefined;
+      const count = row?.count ?? 1;
+      const resetAt = row?.reset_at_ms ?? nextResetAt;
+      if (count > maxRequests) {
+        return {
+          allowed: false,
+          remaining: 0,
+          retryAfterSeconds: Math.max(1, Math.ceil((resetAt - now) / 1000)),
+        };
+      }
+      return {
+        allowed: true,
+        remaining: Math.max(0, maxRequests - count),
+        retryAfterSeconds: 0,
+      };
+    }
+
+    const row = await upsertStmt.first<{ count: number; reset_at_ms: number }>();
+    const count = row?.count ?? 1;
+    const resetAt = row?.reset_at_ms ?? nextResetAt;
+    if (count > maxRequests) {
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSeconds: Math.max(1, Math.ceil((resetAt - now) / 1000)),
+      };
+    }
+    return {
+      allowed: true,
+      remaining: Math.max(0, maxRequests - count),
+      retryAfterSeconds: 0,
+    };
+  }
+
+  async claimTurnstileTokenHash(params: {
+    tokenHash: string;
+    action: string;
+    hostname: string | null;
+    ttlMs: number;
+  }): Promise<"claimed" | "already_used"> {
+    const now = Date.now();
+    const expiresAt = now + Math.max(1_000, params.ttlMs);
+
+    try {
+      await this.d1.batch([
+        this.d1.prepare(`DELETE FROM turnstile_used_tokens WHERE expires_at_ms <= ?`).bind(now),
+        this.d1
+          .prepare(
+            `INSERT INTO turnstile_used_tokens (token_hash, action, hostname, expires_at_ms, created_at_ms)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .bind(params.tokenHash, params.action, params.hostname, expiresAt, now),
+      ]);
+      return "claimed";
+    } catch (err) {
+      if (isUniqueConstraintError(err)) {
+        return "already_used";
+      }
+      throw err;
+    }
+  }
+
+  async releaseTurnstileTokenHash(tokenHash: string): Promise<void> {
+    await this.d1
+      .prepare(`DELETE FROM turnstile_used_tokens WHERE token_hash = ?`)
+      .bind(tokenHash)
+      .run();
+  }
+
+  async pruneExpiredTurnstileTokens(): Promise<number> {
+    const res = await this.d1
+      .prepare(`DELETE FROM turnstile_used_tokens WHERE expires_at_ms <= ?`)
+      .bind(Date.now())
+      .run();
+    return res.meta?.changes ?? 0;
+  }
+
   close(): void {
     // D1 binding Workers çalışma zamanı tarafından yönetilir; kapatılacak yerel dosya tanıtıcısı yoktur.
   }

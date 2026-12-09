@@ -3,7 +3,7 @@ import { PublicLayout } from "~/components/layout";
 import { Alert, Badge, Button, Card, CardBody, Input, TurnstileWidget } from "~/components/ui";
 import { buildPageMeta } from "~/lib/seo";
 import { getAuth } from "~/server/auth/auth";
-import { assertSameOrigin, getClientIp } from "~/server/services/security";
+import { assertSameOrigin, getClientIp, sha256Hex } from "~/server/services/security";
 import { getRateLimiter, getTurnstileSiteKey, getTurnstileVerifier } from "~/server/services/securityPorts";
 
 export function loader() {
@@ -34,6 +34,7 @@ export async function action({ request }: ActionFunctionArgs) {
   const turnstile = await getTurnstileVerifier().verify(
     formData.get("cf-turnstile-response")?.toString(),
     ip,
+    { expectedAction: "password_reset", request },
   );
   if (!turnstile.success) {
     return { error: "Bot doğrulaması başarısız oldu." };
@@ -42,6 +43,15 @@ export async function action({ request }: ActionFunctionArgs) {
   const email = String(formData.get("email") || "").trim().toLowerCase();
   if (!email.includes("@")) {
     return { emailError: "Lütfen geçerli bir e-posta adresi girin." };
+  }
+
+  const acctRate = await getRateLimiter().consume(
+    `forgot-acct:${sha256Hex(email).slice(0, 16)}`,
+    10,
+    60_000,
+  );
+  if (!acctRate.allowed) {
+    return { error: `Çok fazla istek. ${acctRate.retryAfterSeconds} saniye sonra tekrar deneyin.` };
   }
 
   const auth = getAuth(request);

@@ -3,9 +3,11 @@ import * as entrypoint from "./workers/app.ts" with { type: "cf-worker" };
 
 /**
  * Cloudflare Vite Plugin (`@cloudflare/vite-plugin` v2) staging yapılandırması.
- * Önemli: Bu aşamada yalnızca ayrı staging/test Worker (`workers.dev`) ve
- * `pok-staging` / `pok-staging-private` kaynakları hedeflenir. `pok.com.tr` canlı
- * alan adı yönlendirmesi veya üretim D1/DNS değişiklikleri bu dosyada yer almaz.
+ * Önemli:
+ * - Uzak staging deployment yapılmadan önce `DB` içindeki sıfır UUID değeri
+ *   `npx wrangler d1 create pok-staging` ile oluşturulan gerçek `database_id` ile değiştirilmelidir.
+ * - Staging ve production ortamlarında `POK_TURNSTILE_ENFORCE` varsayılan olarak `"true"` (fail-closed)
+ *   kalır; `TURNSTILE_SECRET_KEY` Workers Secret olarak tanımlanmadan doğrulama açılmaz.
  */
 export default defineConfig({
   worker: {
@@ -25,7 +27,10 @@ export default defineConfig({
       CLOUDFLARE_EMAIL_FROM: bindings.text(""),
       CLOUDFLARE_EMAIL_VERIFIED_RECIPIENTS: bindings.text(""),
       TURNSTILE_SITE_KEY: bindings.text(""),
-      POK_TURNSTILE_ENFORCE: bindings.text("false"),
+      TURNSTILE_ALLOWED_HOSTNAMES: bindings.text(
+        "pok.com.tr,pok-com-tr-staging.workers.dev,localhost",
+      ),
+      POK_TURNSTILE_ENFORCE: bindings.text("true"),
       R2_MAX_UPLOAD_BYTES: bindings.text("5242880"),
       SHOPIER_WEBHOOK_ENFORCE_HTTPS: bindings.text("true"),
       SHOPIER_API_BASE_URL: bindings.text("https://api.shopier.com/v1"),

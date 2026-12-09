@@ -19,7 +19,7 @@ import { istanbulLocalToUtcMs } from "~/server/repositories/appointmentRepositor
 import { CloudflareEmailProvider } from "~/server/services/email";
 import { R2PrivateStorageAdapter } from "~/server/services/privateFiles";
 import { getClientIp } from "~/server/services/security";
-import { InMemoryRateLimiter } from "~/server/services/securityPorts";
+import { InMemoryRateLimiter, PersistentAdapterRateLimiter } from "~/server/services/securityPorts";
 import { CloudflareTurnstileVerifier } from "~/server/services/turnstile";
 import { action as iletisimAction } from "~/routes/iletisim";
 import type { WorkerEnv } from "../workers/app";
@@ -62,9 +62,12 @@ function buildTestRuntime(
       overrides?.turnstile ??
       new CloudflareTurnstileVerifier({
         secretKey: null,
+        stage: "test",
         enforceWhenUnconfigured: false,
+        allowLocalBypass: true,
+        adapter,
       }),
-    rateLimiter: overrides?.rateLimiter ?? new InMemoryRateLimiter(),
+    rateLimiter: overrides?.rateLimiter ?? new PersistentAdapterRateLimiter(adapter),
     secrets: overrides?.secrets ?? {
       BETTER_AUTH_SECRET: "pok-stage7-test-secret-minimum-32-bytes!!",
       BETTER_AUTH_URL: "https://pok-com-tr-staging.workers.dev",
@@ -95,7 +98,7 @@ describe("POK Aşama 7 — Cloudflare Workers, D1, R2, Email Sending ve Turnstil
     await proxy?.dispose();
   });
 
-  it("1-3. D1 migration 0000-0004 tüm 38 tabloyu kurar, foreign key ve unique constraint uygular", async () => {
+  it("1-3. D1 migration 0000-0005 tüm 40 tabloyu kurar, foreign key ve unique constraint uygular", async () => {
     const tablesRes = await d1
       .prepare(
         `SELECT name FROM sqlite_master
@@ -105,8 +108,10 @@ describe("POK Aşama 7 — Cloudflare Workers, D1, R2, Email Sending ve Turnstil
       .all<{ name: string }>();
 
     const names = (tablesRes.results ?? []).map((r) => r.name);
-    expect(names.length).toBe(38);
+    expect(names.length).toBe(40);
     expect(names).toContain("private_files");
+    expect(names).toContain("rate_limit_buckets");
+    expect(names).toContain("turnstile_used_tokens");
     expect(names).toContain("appointment_slot_locks");
     expect(names).toContain("public_inquiries");
     expect(names).toContain("orders");
@@ -803,5 +808,213 @@ describe("POK Aşama 7 — Cloudflare Workers, D1, R2, Email Sending ve Turnstil
       } as never),
     );
     expect(webhookRes.status).toBe(503);
+  });
+
+  it("20-21. Çoklu Worker isolate'ları arasında D1 rate limit kalıcılığı, akış ayrımı ve sınırlı bellek temizliği", async () => {
+    // İki ayrı Worker isteği (ayrı D1DatabaseAdapter örnekleri) aynı D1 veritabanında aynı kovayı paylaşır
+    const adapterIso1 = new D1DatabaseAdapter(d1, "worker-iso-1");
+    const adapterIso2 = new D1DatabaseAdapter(d1, "worker-iso-2");
+    const limiter1 = new PersistentAdapterRateLimiter(adapterIso1);
+    const limiter2 = new PersistentAdapterRateLimiter(adapterIso2);
+
+    const ip = "203.0.113.77";
+    const r1 = await limiter1.consume(`login:${ip}`, 3, 60_000);
+    const r2Consume = await limiter2.consume(`login:${ip}`, 3, 60_000);
+    // Aynı IP farklı akış (register) için ayrı kova kullanır
+    const regCheck = await limiter1.consume(`register:${ip}`, 3, 60_000);
+    expect(r1.allowed).toBe(true);
+    expect(r2Consume.allowed).toBe(true);
+    expect(regCheck.allowed).toBe(true);
+
+    // Aynı anda gelen eşzamanlı istekler atomik sayacı aşamaz
+    const [concA, concB] = await Promise.all([
+      limiter1.consume(`login:${ip}`, 3, 60_000),
+      limiter2.consume(`login:${ip}`, 3, 60_000),
+    ]);
+    expect([concA.allowed, concB.allowed].filter(Boolean)).toHaveLength(1);
+
+    // InMemoryRateLimiter eski/fazla kayıtları temizleyerek sınırsız büyümeyi önler
+    const memLimiter = new InMemoryRateLimiter(3);
+    await memLimiter.consume("k1", 5, 1);
+    await memLimiter.consume("k2", 5, 60_000);
+    await memLimiter.consume("k3", 5, 60_000);
+    await memLimiter.consume("k4", 5, 60_000);
+    expect(memLimiter.size()).toBeLessThanOrEqual(3);
+  });
+
+  it("22-23. Turnstile sertleştirme: hostname/action kontrolü, D1 eşzamanlı token kilidi (hash) ve staging fail-closed", async () => {
+    const adapterIso1 = new D1DatabaseAdapter(d1, "turnstile-iso-1");
+    const adapterIso2 = new D1DatabaseAdapter(d1, "turnstile-iso-2");
+
+    // 1) Secret eksikken staging/production ortamı sessizce GEÇMEZ (fail-closed)
+    const stagingNoSecret = new CloudflareTurnstileVerifier({
+      secretKey: "",
+      stage: "staging",
+      enforceWhenUnconfigured: true,
+      allowLocalBypass: false,
+      adapter: adapterIso1,
+    });
+    const noSecretRes = await stagingNoSecret.verify("any-token", "198.51.100.10", {
+      expectedAction: "public_inquiry",
+      expectedHostnames: ["pok-com-tr-staging.workers.dev"],
+    });
+    expect(noSecretRes.success).toBe(false);
+    expect(noSecretRes.reason).toContain("yapılandırılmadığı");
+
+    // 2) Yanlış action veya yanlış hostname içeren Siteverify cevabı reddedilir
+    const mismatchFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            action: "login",
+            hostname: "pok-com-tr-staging.workers.dev",
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            action: "public_inquiry",
+            hostname: "evil.example.com",
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const strictVerifier = new CloudflareTurnstileVerifier({
+      secretKey: "staging-secret-key",
+      stage: "staging",
+      enforceWhenUnconfigured: true,
+      allowLocalBypass: false,
+      allowedHostnames: ["pok-com-tr-staging.workers.dev"],
+      adapter: adapterIso1,
+      fetchImpl: mismatchFetch,
+    });
+
+    const wrongActionRes = await strictVerifier.verify("tok-wrong-action-1", "198.51.100.10", {
+      expectedAction: "public_inquiry",
+      expectedHostnames: ["pok-com-tr-staging.workers.dev"],
+    });
+    expect(wrongActionRes.success).toBe(false);
+    expect(wrongActionRes.reason).toContain("aksiyon");
+
+    const wrongHostRes = await strictVerifier.verify("tok-wrong-host-2", "198.51.100.10", {
+      expectedAction: "public_inquiry",
+      expectedHostnames: ["pok-com-tr-staging.workers.dev"],
+    });
+    expect(wrongHostRes.success).toBe(false);
+    expect(wrongHostRes.reason).toContain("hostname");
+
+    // 3) Aynı geçerli token iki ayrı Worker isteğinde eşzamanlı kullanılırsa yalnızca 1'i başarılı olur;
+    //    D1 üzerinde ham token değil SHA-256 hash saklanır
+    const sharedValidToken = "turnstile-concurrent-raw-token-999";
+    const rt1 = buildTestRuntime(d1, r2, {
+      turnstile: new CloudflareTurnstileVerifier({
+        secretKey: "staging-secret-key",
+        stage: "staging",
+        enforceWhenUnconfigured: true,
+        allowLocalBypass: false,
+        allowedHostnames: ["pok-com-tr-staging.workers.dev"],
+        adapter: adapterIso1,
+        fetchImpl: vi.fn<typeof fetch>().mockImplementation(
+          async () =>
+            new Response(
+              JSON.stringify({
+                success: true,
+                action: "public_inquiry",
+                hostname: "pok-com-tr-staging.workers.dev",
+              }),
+              { status: 200 },
+            ),
+        ),
+      }),
+    });
+    const rt2 = buildTestRuntime(d1, r2, {
+      turnstile: new CloudflareTurnstileVerifier({
+        secretKey: "staging-secret-key",
+        stage: "staging",
+        enforceWhenUnconfigured: true,
+        allowLocalBypass: false,
+        allowedHostnames: ["pok-com-tr-staging.workers.dev"],
+        adapter: adapterIso2,
+        fetchImpl: vi.fn<typeof fetch>().mockImplementation(
+          async () =>
+            new Response(
+              JSON.stringify({
+                success: true,
+                action: "public_inquiry",
+                hostname: "pok-com-tr-staging.workers.dev",
+              }),
+              { status: 200 },
+            ),
+        ),
+      }),
+    });
+
+    const buildFormReq = (token: string) =>
+      new Request("https://pok-com-tr-staging.workers.dev/iletisim", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          "cf-connecting-ip": "198.51.100.42",
+        },
+        body: new URLSearchParams({
+          fullName: "Eşzamanlı Turnstile",
+          email: "turnstile.race@example.com",
+          subject: "Aynı Token Testi",
+          category: "general_inquiry",
+          message: "Aynı Turnstile tokenının eşzamanlı iki istekte engellenmesi testi.",
+          "cf-turnstile-response": token,
+        }).toString(),
+      });
+
+    const [postA, postB] = await Promise.all([
+      runWithRequestRuntime(rt1, () =>
+        iletisimAction({
+          request: buildFormReq(sharedValidToken),
+          params: {},
+          context: {} as never,
+          unstable_pattern: "/iletisim",
+        } as never),
+      ),
+      runWithRequestRuntime(rt2, () =>
+        iletisimAction({
+          request: buildFormReq(sharedValidToken),
+          params: {},
+          context: {} as never,
+          unstable_pattern: "/iletisim",
+        } as never),
+      ),
+    ]);
+
+    const okPosts = [postA, postB].filter((p) => Boolean((p as { okInquiry?: unknown }).okInquiry));
+    const rejectedPosts = [postA, postB].filter((p) =>
+      String((p as { error?: string }).error || "").includes("Bot doğrulaması başarısız"),
+    );
+    expect(okPosts).toHaveLength(1);
+    expect(rejectedPosts).toHaveLength(1);
+
+    // Ham token DB'de kesinlikle saklanmaz; sadece SHA-256 hex (64 karakter) bulunur
+    const storedTokens = await d1
+      .prepare(`SELECT token_hash, action, hostname FROM turnstile_used_tokens`)
+      .all<{ token_hash: string; action: string; hostname: string | null }>();
+    const hashes = (storedTokens.results ?? []).map((r) => r.token_hash);
+    expect(hashes.every((h) => /^[a-f0-9]{64}$/.test(h))).toBe(true);
+    expect(JSON.stringify(storedTokens.results)).not.toContain(sharedValidToken);
+
+    // Süresi geçmiş token kayıtları temizlenir
+    await d1
+      .prepare(
+        `INSERT INTO turnstile_used_tokens (token_hash, action, hostname, expires_at_ms, created_at_ms)
+         VALUES ('0000000000000000000000000000000000000000000000000000000000000000', 'test', 'localhost', ?, ?)`,
+      )
+      .bind(Date.now() - 10_000, Date.now() - 20_000)
+      .run();
+    const pruned = await adapterIso1.pruneExpiredTurnstileTokens();
+    expect(pruned).toBeGreaterThanOrEqual(1);
   });
 });

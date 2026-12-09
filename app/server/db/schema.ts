@@ -898,3 +898,35 @@ export const privateFiles = sqliteTable(
     index("idx_private_files_project").on(table.projectId, table.createdAt),
   ],
 );
+
+/**
+ * Aşama 7 güvenlik sertleştirmesi: Çoklu Worker isolate'ları arasında kalıcı ve atomik
+ * hız sınırlama (rate limiting) kovaları. Süresi dolmuş kayıtlar temizlenir.
+ */
+export const rateLimitBuckets = sqliteTable(
+  "rate_limit_buckets",
+  {
+    bucketKey: text("bucket_key").primaryKey(),
+    count: integer("count").notNull(),
+    resetAtMs: integer("reset_at_ms").notNull(),
+    updatedAtMs: integer("updated_at_ms").notNull(),
+  },
+  (table) => [index("idx_rate_limit_reset_at").on(table.resetAtMs)],
+);
+
+/**
+ * Aşama 7 güvenlik sertleştirmesi: Tek kullanımlık Cloudflare Turnstile tokenlarının
+ * yalnızca SHA-256 hash değerini (asla ham tokenı değil) D1/SQLite üzerinde tekil tutar.
+ * Süresi dolmuş kayıtlar TTL temizliğiyle silinir.
+ */
+export const turnstileUsedTokens = sqliteTable(
+  "turnstile_used_tokens",
+  {
+    tokenHash: text("token_hash").primaryKey(),
+    action: text("action").notNull(),
+    hostname: text("hostname"),
+    expiresAtMs: integer("expires_at_ms").notNull(),
+    createdAtMs: integer("created_at_ms").notNull(),
+  },
+  (table) => [index("idx_turnstile_used_expires").on(table.expiresAtMs)],
+);

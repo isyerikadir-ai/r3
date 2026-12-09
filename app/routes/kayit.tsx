@@ -71,6 +71,7 @@ export async function action({ request }: ActionFunctionArgs): Promise<ActionRes
   const turnstile = await getTurnstileVerifier().verify(
     formData.get("cf-turnstile-response")?.toString(),
     ip,
+    { expectedAction: "register", request },
   );
   if (!turnstile.success) {
     return { formError: "Bot doğrulaması başarısız oldu." };

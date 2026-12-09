@@ -549,6 +549,93 @@ export class LocalSqliteAdapter implements IDatabaseAdapter {
     return tx.immediate(tokenHash);
   }
 
+  async consumeRateLimitBucket(
+    bucketKey: string,
+    maxRequests: number,
+    windowMs: number,
+  ): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> {
+    const tx = this.sqlite.transaction(() => {
+      const now = Date.now();
+      const nextResetAt = now + windowMs;
+      if (Math.random() < 0.05) {
+        this.sqlite.prepare(`DELETE FROM rate_limit_buckets WHERE reset_at_ms < ?`).run(now);
+      }
+      const row = this.sqlite
+        .prepare(
+          `INSERT INTO rate_limit_buckets (bucket_key, count, reset_at_ms, updated_at_ms)
+           VALUES (?, 1, ?, ?)
+           ON CONFLICT(bucket_key) DO UPDATE SET
+             count = CASE
+               WHEN rate_limit_buckets.reset_at_ms <= ? THEN 1
+               ELSE rate_limit_buckets.count + 1
+             END,
+             reset_at_ms = CASE
+               WHEN rate_limit_buckets.reset_at_ms <= ? THEN excluded.reset_at_ms
+               ELSE rate_limit_buckets.reset_at_ms
+             END,
+             updated_at_ms = ?
+           RETURNING count, reset_at_ms`,
+        )
+        .get(bucketKey, nextResetAt, now, now, now, now) as { count: number; reset_at_ms: number };
+
+      if (row.count > maxRequests) {
+        return {
+          allowed: false,
+          remaining: 0,
+          retryAfterSeconds: Math.max(1, Math.ceil((row.reset_at_ms - now) / 1000)),
+        };
+      }
+      return {
+        allowed: true,
+        remaining: Math.max(0, maxRequests - row.count),
+        retryAfterSeconds: 0,
+      };
+    });
+
+    return tx.immediate();
+  }
+
+  async claimTurnstileTokenHash(params: {
+    tokenHash: string;
+    action: string;
+    hostname: string | null;
+    ttlMs: number;
+  }): Promise<"claimed" | "already_used"> {
+    const tx = this.sqlite.transaction(() => {
+      const now = Date.now();
+      const expiresAt = now + Math.max(1_000, params.ttlMs);
+      this.sqlite.prepare(`DELETE FROM turnstile_used_tokens WHERE expires_at_ms <= ?`).run(now);
+      this.sqlite
+        .prepare(
+          `INSERT INTO turnstile_used_tokens (token_hash, action, hostname, expires_at_ms, created_at_ms)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .run(params.tokenHash, params.action, params.hostname, expiresAt, now);
+      return "claimed" as const;
+    });
+
+    try {
+      return tx.immediate();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg.includes("UNIQUE") || msg.includes("PRIMARY KEY")) {
+        return "already_used";
+      }
+      throw err;
+    }
+  }
+
+  async releaseTurnstileTokenHash(tokenHash: string): Promise<void> {
+    this.sqlite.prepare(`DELETE FROM turnstile_used_tokens WHERE token_hash = ?`).run(tokenHash);
+  }
+
+  async pruneExpiredTurnstileTokens(): Promise<number> {
+    const res = this.sqlite
+      .prepare(`DELETE FROM turnstile_used_tokens WHERE expires_at_ms <= ?`)
+      .run(Date.now());
+    return res.changes;
+  }
+
   close(): void {
     this.sqlite.close();
   }

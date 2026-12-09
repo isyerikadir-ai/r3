@@ -4,7 +4,7 @@ Bu depo, **POK.COM.TR** platformunun teknik şartnamelerini, mimari karar kayıt
 
 ## Mevcut Durum: Aşama 7 (Cloudflare Workers, D1, R2, Email Sending ve Turnstile Staging Adaptasyonu)
 
-> **Not:** Cloudflare Workers (`@cloudflare/vite-plugin` + `cloudflare.config.ts` + `wrangler.jsonc`), `D1DatabaseAdapter` (`batch()` atomikliği + `appointment_slot_locks` 30 dk sabit grid kilidi + `0000`–`0004` migration'ları = **38 tablo**), `R2PrivateStorageAdapter` (`private_files`, magic-byte + IDOR koruması), `CloudflareEmailProvider` (Free plan doğrulanmış alıcı kısıtı) ve `CloudflareTurnstileVerifier` (`siteverify` sunucu doğrulaması) tamamlandı. `pok.com.tr` canlı alan adı, DNS/MX/SPF/DKIM/DMARC ve üretim D1 geçişi henüz uygulanmamıştır.
+> **Not:** Cloudflare Workers (`@cloudflare/vite-plugin` + `cloudflare.config.ts` + `wrangler.jsonc`), `D1DatabaseAdapter` (`batch()` atomikliği + `appointment_slot_locks` 30 dk sabit grid kilidi + `rate_limit_buckets` + `turnstile_used_tokens` + `0000`–`0005` migration'ları = **40 tablo**), `R2PrivateStorageAdapter` (`private_files`, magic-byte + IDOR koruması), `CloudflareEmailProvider` (Free plan doğrulanmış alıcı kısıtı) ve sıkı `CloudflareTurnstileVerifier` (`action`, `hostname`, D1 SHA-256 replay engeli, staging/production fail-closed) eklendi. Uzak staging D1/R2 oluşturma ve `$workers.cpuTimeMs` CPU ölçümü henüz kimliği doğrulanmış Cloudflare hesabıyla yapılmamıştır; `pok.com.tr` canlı alan adı, DNS/MX/SPF/DKIM/DMARC ve üretim D1 geçişi kapalıdır.
 
 ## Yerel Geliştirme ve Doğrulama Komutları
 
@@ -18,7 +18,7 @@ npm install
 cp .env.example .env
 cp .dev.vars.example .dev.vars
 
-# Yerel Cloudflare D1 (pok-staging) üzerine 0000–0004 migration'larını uygula
+# Yerel Cloudflare D1 (pok-staging) üzerine 0000–0005 migration'larını uygula
 npx wrangler d1 migrations apply pok-staging --local
 
 # Workers geliştirme sunucusunu başlat (Vite + @cloudflare/vite-plugin)
