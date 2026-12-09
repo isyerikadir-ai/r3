@@ -30,6 +30,7 @@ import { buildPageMeta } from "~/lib/seo";
 import { requirePermission } from "~/server/auth/session";
 import { getLocalDatabase } from "~/server/db/client";
 import type { TicketStatus } from "~/server/db/schema";
+import { listPrivateFilesForTicket } from "~/server/repositories/fileRepository";
 import { startSupportSessionByStaff } from "~/server/repositories/supportMinutesRepository";
 import {
   addStaffTicketMessage,
@@ -54,13 +55,14 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   if (!ticketId) throw new Response("Talep bulunamadı.", { status: 404 });
 
   const { db } = getLocalDatabase();
-  const [detail, staffMembers] = await Promise.all([
+  const [detail, staffMembers, attachments] = await Promise.all([
     getTicketDetailForStaff(db, ticketId),
     listSupportStaffMembers(db),
+    listPrivateFilesForTicket(db, ticketId),
   ]);
   if (!detail) throw new Response("Destek talebi bulunamadı.", { status: 404 });
 
-  return { detail, staffMembers };
+  return { detail, staffMembers, attachments };
 }
 
 export async function action({ request, params }: ActionFunctionArgs) {
@@ -142,7 +144,7 @@ export async function action({ request, params }: ActionFunctionArgs) {
 }
 
 export default function YonetimDestekDetayPage() {
-  const { detail, staffMembers } = useLoaderData<typeof loader>();
+  const { detail, staffMembers, attachments } = useLoaderData<typeof loader>();
   const actionData = useActionData<{ ok?: string; error?: string }>();
   const navigation = useNavigation();
   const isSubmitting = navigation.state === "submitting";
@@ -343,6 +345,48 @@ export default function YonetimDestekDetayPage() {
                 />
                 <Button type="submit" variant="outline" loading={isSubmitting}>
                   Destek Oturumu Başlat
+                </Button>
+              </Form>
+            </CardBody>
+          </Card>
+
+          <Card>
+            <CardHeader title={`Dosya Ekleri (R2 · ${attachments.length})`} />
+            <CardBody className="space-y-3">
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-3 py-2 text-xs"
+                >
+                  <span className="truncate font-medium text-[var(--color-text)]">
+                    {att.originalFileName} ({(att.sizeBytes / 1024).toFixed(1)} KB)
+                  </span>
+                  <a
+                    href={`/api/files/${att.id}`}
+                    className="text-[var(--color-primary)] hover:underline"
+                  >
+                    Güvenli İndir
+                  </a>
+                </div>
+              ))}
+              <Form
+                method="post"
+                action="/api/files/upload"
+                encType="multipart/form-data"
+                className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--color-border)]"
+              >
+                <input type="hidden" name="scope" value="ticket_attachment" />
+                <input type="hidden" name="ticketId" value={ticket.id} />
+                <input type="hidden" name="returnTo" value={`/yonetim/destek-talepleri/${ticket.id}`} />
+                <input
+                  aria-label="Destek dosyası seçin"
+                  name="file"
+                  type="file"
+                  required
+                  className="text-xs text-[var(--color-text-muted)]"
+                />
+                <Button type="submit" size="sm" variant="outline">
+                  Ek Yükle
                 </Button>
               </Form>
             </CardBody>

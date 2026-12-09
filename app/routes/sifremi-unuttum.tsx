@@ -1,10 +1,14 @@
-import { Form, Link, useActionData, useNavigation, type ActionFunctionArgs } from "react-router";
+import { Form, Link, useActionData, useLoaderData, useNavigation, type ActionFunctionArgs } from "react-router";
 import { PublicLayout } from "~/components/layout";
-import { Alert, Badge, Button, Card, CardBody, Input } from "~/components/ui";
+import { Alert, Badge, Button, Card, CardBody, Input, TurnstileWidget } from "~/components/ui";
 import { buildPageMeta } from "~/lib/seo";
 import { getAuth } from "~/server/auth/auth";
 import { assertSameOrigin, getClientIp } from "~/server/services/security";
-import { getRateLimiter, getTurnstileVerifier } from "~/server/services/securityPorts";
+import { getRateLimiter, getTurnstileSiteKey, getTurnstileVerifier } from "~/server/services/securityPorts";
+
+export function loader() {
+  return { turnstileSiteKey: getTurnstileSiteKey() };
+}
 
 export function meta() {
   return buildPageMeta({
@@ -59,6 +63,7 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function SifremiUnuttumPage() {
+  const { turnstileSiteKey } = useLoaderData<typeof loader>();
   const actionData = useActionData<{ submitted?: boolean; error?: string; emailError?: string }>();
   const navigation = useNavigation();
   const isSubmitting = navigation.state === "submitting";
@@ -99,6 +104,7 @@ export default function SifremiUnuttumPage() {
                     autoComplete="email"
                     error={actionData?.emailError}
                   />
+                  <TurnstileWidget siteKey={turnstileSiteKey} action="password_reset" />
                   <Button type="submit" className="w-full" loading={isSubmitting}>
                     Sıfırlama Bağlantısı Gönder
                   </Button>

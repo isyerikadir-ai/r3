@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, gt, inArray, lt } from "drizzle-orm";
+import { getLocalDatabase } from "~/server/db/client";
 import type { AppDatabase, IDatabaseAdapter } from "~/server/db/ports";
 import {
-  appointmentSlotLocks,
   appointments,
   availabilityRules,
   blockedSlots,
@@ -13,6 +13,7 @@ import {
   type AppointmentStatus,
 } from "~/server/db/schema";
 import { getSystemSettings } from "~/server/repositories/settingsRepository";
+import { validateSlotOnServerGrid } from "~/server/services/appointmentGrid";
 import { recordAuditLog } from "~/server/services/security";
 
 // Turkey (Europe/Istanbul) has permanently been UTC+03:00 year-round since 2016.
@@ -329,23 +330,19 @@ export async function bookAppointmentForCustomer(
     }
   }
 
-  // Çalışma günü ve saat kuralı doğrulaması (Europe/Istanbul)
+  // Çalışma günü, açık saatler ve sabit 30 dk / slot süresi grid doğrulaması (Europe/Istanbul)
   const trStart = getIstanbulParts(params.startUtcMs);
-  const trEnd = getIstanbulParts(params.startUtcMs + durationMin * 60_000);
   const rules = await listAvailabilityRules(db);
   const rule = rules.find((r) => r.dayOfWeek === trStart.dayOfWeek);
 
-  if (!rule || !rule.isOpen || !rule.startTimeTr || !rule.endTimeTr) {
-    throw new Error("Seçilen gün destek randevularına açık değildir.");
-  }
-  const openStart = parseHmToMinutes(rule.startTimeTr)!;
-  const openEnd = parseHmToMinutes(rule.endTimeTr)!;
-  const endMins = trEnd.minutesFromMidnight === 0 && trEnd.dateYmd !== trStart.dateYmd ? 1440 : trEnd.minutesFromMidnight;
-
-  if (trStart.minutesFromMidnight < openStart || endMins > openEnd) {
-    throw new Error(
-      `Seçilen saat (${trStart.timeHm}) bu günün açık çalışma aralığı (${rule.startTimeTr}-${rule.endTimeTr} TSİ) dışındadır.`,
-    );
+  const gridCheck = validateSlotOnServerGrid({
+    startUtcMs: params.startUtcMs,
+    durationMin,
+    rule,
+    nowMs: Date.now(),
+  });
+  if (!gridCheck.ok) {
+    throw new Error(gridCheck.message);
   }
 
   const res = await adapter.bookAppointmentAtomic({
@@ -390,6 +387,7 @@ export async function cancelAppointmentByCustomer(
     userId: string;
     reason?: string;
     request?: Request;
+    adapter?: IDatabaseAdapter;
   },
 ) {
   const [app] = await db
@@ -408,18 +406,16 @@ export async function cancelAppointmentByCustomer(
     throw new Error("Başlamış veya geçmiş randevular müşteri tarafından iptal edilemez.");
   }
 
-  const now = new Date();
-  await db
-    .update(appointments)
-    .set({
-      status: "cancelled_by_customer",
-      cancellationReason: params.reason?.trim() || "Müşteri iptal talebi",
-      cancelledByUserId: params.userId,
-      updatedAt: now,
-    })
-    .where(eq(appointments.id, app.id));
-
-  await db.delete(appointmentSlotLocks).where(eq(appointmentSlotLocks.appointmentId, app.id));
+  const activeAdapter = params.adapter ?? getLocalDatabase().adapter;
+  const cancelRes = await activeAdapter.cancelAppointmentAtomic({
+    appointmentId: app.id,
+    nextStatus: "cancelled_by_customer",
+    cancellationReason: params.reason?.trim() || "Müşteri iptal talebi",
+    cancelledByUserId: params.userId,
+  });
+  if (!cancelRes.ok) {
+    throw new Error(cancelRes.message);
+  }
 
   await recordAuditLog(db, {
     actorUserId: params.userId,
@@ -497,6 +493,7 @@ export async function updateAppointmentByStaff(
     actorUserId: string;
     actorRole: AppRoleCode;
     request?: Request;
+    adapter?: IDatabaseAdapter;
   },
 ) {
   const [app] = await db
@@ -506,26 +503,35 @@ export async function updateAppointmentByStaff(
     .limit(1);
   if (!app) throw new Error("Randevu bulunamadı.");
 
-  await db
-    .update(appointments)
-    .set({
-      status: params.status,
-      notes: params.notes !== undefined ? params.notes?.trim() || null : app.notes,
-      cancelledByUserId:
-        params.status === "cancelled_by_admin" || params.status === "cancelled_by_customer"
-          ? params.actorUserId
-          : app.cancelledByUserId,
-      updatedAt: new Date(),
-    })
-    .where(eq(appointments.id, app.id));
-
+  const nextNotes = params.notes !== undefined ? params.notes?.trim() || null : app.notes;
   if (
     params.status === "cancelled_by_admin" ||
     params.status === "cancelled_by_customer" ||
     params.status === "completed" ||
     params.status === "no_show"
   ) {
-    await db.delete(appointmentSlotLocks).where(eq(appointmentSlotLocks.appointmentId, app.id));
+    const activeAdapter = params.adapter ?? getLocalDatabase().adapter;
+    const cancelRes = await activeAdapter.cancelAppointmentAtomic({
+      appointmentId: app.id,
+      nextStatus: params.status,
+      cancelledByUserId:
+        params.status === "cancelled_by_admin" || params.status === "cancelled_by_customer"
+          ? params.actorUserId
+          : app.cancelledByUserId,
+      notes: nextNotes,
+    });
+    if (!cancelRes.ok) {
+      throw new Error(cancelRes.message);
+    }
+  } else {
+    await db
+      .update(appointments)
+      .set({
+        status: params.status,
+        notes: nextNotes,
+        updatedAt: new Date(),
+      })
+      .where(eq(appointments.id, app.id));
   }
 
   await recordAuditLog(db, {

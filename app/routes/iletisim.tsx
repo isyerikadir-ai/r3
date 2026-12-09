@@ -8,7 +8,7 @@ import {
 } from "react-router";
 import { Headphones, Info, MessageSquare } from "lucide-react";
 import { PublicLayout } from "~/components/layout";
-import { Alert, Badge, Button, Card, CardBody, Input, Select, Textarea } from "~/components/ui";
+import { Alert, Badge, Button, Card, CardBody, Input, Select, Textarea, TurnstileWidget } from "~/components/ui";
 import { TICKET_CATEGORY_LABELS } from "~/lib/domainLabels";
 import { buildPageMeta } from "~/lib/seo";
 import { getLocalDatabase } from "~/server/db/client";
@@ -18,7 +18,7 @@ import {
   assertSameOrigin,
   getClientIp,
 } from "~/server/services/security";
-import { getRateLimiter, getTurnstileVerifier } from "~/server/services/securityPorts";
+import { getRateLimiter, getTurnstileSiteKey, getTurnstileVerifier } from "~/server/services/securityPorts";
 
 export function meta() {
   return buildPageMeta({
@@ -39,6 +39,7 @@ export async function loader() {
   return {
     whatsappUrl,
     contactEmail: settings.contactEmail || null,
+    turnstileSiteKey: getTurnstileSiteKey(),
   };
 }
 
@@ -94,7 +95,7 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function IletisimPage() {
-  const { whatsappUrl, contactEmail } = useLoaderData<typeof loader>();
+  const { whatsappUrl, contactEmail, turnstileSiteKey } = useLoaderData<typeof loader>();
   const actionData = useActionData<{
     error?: string;
     okInquiry?: { inquiryCode: string; trackingToken: string };
@@ -190,6 +191,8 @@ export default function IletisimPage() {
                   rows={5}
                   placeholder="İhtiyacınızı veya sorunuzu kısaca açıklayın (en az 10 karakter)..."
                 />
+
+                <TurnstileWidget siteKey={turnstileSiteKey} action="public_inquiry" />
 
                 <div className="flex flex-wrap items-center gap-3">
                   <Button type="submit" loading={isSubmitting}>

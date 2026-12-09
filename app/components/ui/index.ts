@@ -8,3 +8,4 @@ export * from "./Modal";
 export * from "./States";
 export * from "./Table";
 export * from "./Toast";
+export * from "./TurnstileWidget";

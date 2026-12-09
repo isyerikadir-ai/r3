@@ -3,24 +3,37 @@ import {
   Form,
   redirect,
   useActionData,
+  useLoaderData,
+  useLocation,
   useNavigation,
   useOutletContext,
-  useLocation,
   type ActionFunctionArgs,
+  type LoaderFunctionArgs,
 } from "react-router";
+import { Paperclip, ShieldCheck } from "lucide-react";
 import { z } from "zod";
 import { CUSTOMER_MENU_ITEMS } from "~/components/layout";
-import { Alert, Button, Card, CardBody, CardHeader, EmptyState, Input } from "~/components/ui";
+import { Alert, Badge, Button, Card, CardBody, CardHeader, EmptyState, Input } from "~/components/ui";
 import { buildPageMeta } from "~/lib/seo";
 import { getAuth } from "~/server/auth/auth";
 import { requireCustomerContext, type AuthenticatedContext } from "~/server/auth/session";
 import { getLocalDatabase } from "~/server/db/client";
 import { customers, users } from "~/server/db/schema";
+import { listPrivateFilesForCustomer } from "~/server/repositories/fileRepository";
 import {
   assertSameOrigin,
   recordAuditLog,
   validatePasswordPolicy,
 } from "~/server/services/security";
+
+export async function loader({ request }: LoaderFunctionArgs) {
+  const ctx = await requireCustomerContext(request);
+  const { db } = getLocalDatabase();
+  const files = ctx.customer
+    ? await listPrivateFilesForCustomer(db, ctx.customer.id)
+    : [];
+  return { files };
+}
 
 export function meta({ location }: { location: { pathname: string } }) {
   return buildPageMeta({
@@ -207,6 +220,7 @@ export async function action({ request }: ActionFunctionArgs): Promise<PanelActi
 
 export default function PanelSectionPage() {
   const { pathname } = useLocation();
+  const loaderData = useLoaderData<typeof loader>();
   const ctx = useOutletContext<AuthenticatedContext>();
   const actionData = useActionData<PanelActionResult>();
   const navigation = useNavigation();
@@ -375,6 +389,60 @@ export default function PanelSectionPage() {
                 Tüm Cihazlardaki Oturumları Sonlandır
               </Button>
             </Form>
+          </CardBody>
+        </Card>
+      </div>
+    );
+  }
+
+  if (pathname === "/panel/belgeler") {
+    const files = loaderData?.files ?? [];
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-bold text-[var(--color-text)]">Belgelerim (Özel R2 Depolama)</h2>
+            <p className="text-sm text-[var(--color-text-muted)]">
+              Destek taleplerinize ve projelerinize ait dosyalar yalnızca kimliğiniz doğrulandığında indirilebilir; herkese açık URL oluşturulmaz.
+            </p>
+          </div>
+          <Badge variant="brand">Yalnızca Size Özel</Badge>
+        </div>
+
+        <Card>
+          <CardHeader title={`Dosyalarım (${files.length})`} />
+          <CardBody>
+            {files.length === 0 ? (
+              <EmptyState
+                title="Henüz kayıtlı dosyanız bulunmuyor"
+                description="Destek taleplerinize eklediğiniz dosyalar ve size teslim edilen belgeler burada güvenli indirme bağlantılarıyla listelenir."
+              />
+            ) : (
+              <div className="space-y-3">
+                {files.map((f) => (
+                  <div
+                    key={f.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-3 text-sm"
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Paperclip className="w-4 h-4 text-[var(--color-primary)]" />
+                      <div>
+                        <p className="font-medium text-[var(--color-text)]">{f.originalFileName}</p>
+                        <p className="text-xs text-[var(--color-text-muted)]">
+                          {f.mimeType} · {(f.sizeBytes / 1024).toFixed(1)} KB
+                        </p>
+                      </div>
+                    </div>
+                    <a
+                      href={`/api/files/${f.id}`}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] hover:border-[var(--color-primary)]"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" /> Güvenli İndir
+                    </a>
+                  </div>
+                ))}
+              </div>
+            )}
           </CardBody>
         </Card>
       </div>

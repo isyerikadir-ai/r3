@@ -1,4 +1,6 @@
+import { Buffer } from "node:buffer";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { readServerSecret } from "~/server/runtime/requestContext";
 
 export interface ShopierRuntimeConfig {
   patConfigured: boolean;
@@ -93,21 +95,20 @@ export function sanitizeShopierCheckoutUrl(input: string | null | undefined): st
 }
 
 export function getShopierConfig(): ShopierRuntimeConfig {
-  const apiBaseUrl = (process.env.SHOPIER_API_BASE_URL || "https://api.shopier.com/v1").replace(
-    /\/+$/,
-    "",
-  );
-  const enforceHttps = process.env.SHOPIER_WEBHOOK_ENFORCE_HTTPS !== "false";
+  const apiBaseUrl = (
+    readServerSecret("SHOPIER_API_BASE_URL") || "https://api.shopier.com/v1"
+  ).replace(/\/+$/, "");
+  const enforceHttps = readServerSecret("SHOPIER_WEBHOOK_ENFORCE_HTTPS") !== "false";
   return {
-    patConfigured: Boolean(process.env.SHOPIER_PAT?.trim()),
-    webhookTokenConfigured: Boolean(process.env.SHOPIER_WEBHOOK_TOKEN?.trim()),
+    patConfigured: Boolean(readServerSecret("SHOPIER_PAT")?.trim()),
+    webhookTokenConfigured: Boolean(readServerSecret("SHOPIER_WEBHOOK_TOKEN")?.trim()),
     apiBaseUrl,
     enforceHttps,
   };
 }
 
 export function getShopierWebhookToken(): string | null {
-  const token = process.env.SHOPIER_WEBHOOK_TOKEN?.trim();
+  const token = readServerSecret("SHOPIER_WEBHOOK_TOKEN")?.trim();
   return token ? token : null;
 }
 
@@ -173,7 +174,7 @@ export function extractPokOrderCodeFromNote(note: string | null | undefined): {
 
 class RestShopierApiClient implements IShopierApiClient {
   private getPat(): string | null {
-    const pat = process.env.SHOPIER_PAT?.trim();
+    const pat = readServerSecret("SHOPIER_PAT")?.trim();
     return pat ? pat : null;
   }
 

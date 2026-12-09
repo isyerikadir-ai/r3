@@ -17,7 +17,7 @@ import {
   assignCustomerCodeAtomic,
   consumeEmailVerificationTokenHash,
 } from "~/server/services/customerCode";
-import { getLocalEmailProvider } from "~/server/services/email";
+import { getLocalEmailProvider } from "~/server/services/localEmail.node";
 import { action as kayitAction } from "~/routes/kayit";
 import { action as girisAction } from "~/routes/giris";
 import { loader as verifyLoader } from "~/routes/eposta-dogrula";

@@ -2,9 +2,9 @@
 
 Bu depo, **POK.COM.TR** platformunun teknik şartnamelerini, mimari karar kayıtlarını (ADR) ve React Router v8 + TypeScript + Tailwind CSS v4 tabanlı yerel uygulamasını içerir.
 
-## Mevcut Durum: Aşama 6 (Destek Talepleri, WhatsApp Business Manuel Akışı, Randevu Takvimi ve 120 Dk Sistem)
+## Mevcut Durum: Aşama 7 (Cloudflare Workers, D1, R2, Email Sending ve Turnstile Staging Adaptasyonu)
 
-> **Not:** Cloudflare (Workers, D1, R2, Email Sending, Turnstile, DNS) ve canlı Shopier hesap doğrulaması Aşama 7'ye planlanmıştır; WhatsApp için ücretli/otomatik Meta Cloud API yerine manuel operatör akışı ve isteğe bağlı `wa.me` bağlantısı kullanılmaktadır. Aşama 6 ile birlikte **37 tablolu şema (`drizzle/0003_secret_sandman.sql`), ücretsiz ve giriş gerektirmeyen misafir destek formu (`/iletisim`, `/destek-takip`), müşteri/personel destek talepleri ve gizli dahili notlar, Europe/Istanbul çalışma saatleri + atomik `appointment_slot_locks` çakışma engeli, ve sunucu saatli idempotent 120 dakika AnyDesk destek sayacı** aktif edilmiştir.
+> **Not:** Cloudflare Workers (`@cloudflare/vite-plugin` + `cloudflare.config.ts` + `wrangler.jsonc`), `D1DatabaseAdapter` (`batch()` atomikliği + `appointment_slot_locks` 30 dk sabit grid kilidi + `0000`–`0004` migration'ları = **38 tablo**), `R2PrivateStorageAdapter` (`private_files`, magic-byte + IDOR koruması), `CloudflareEmailProvider` (Free plan doğrulanmış alıcı kısıtı) ve `CloudflareTurnstileVerifier` (`siteverify` sunucu doğrulaması) tamamlandı. `pok.com.tr` canlı alan adı, DNS/MX/SPF/DKIM/DMARC ve üretim D1 geçişi henüz uygulanmamıştır.
 
 ## Yerel Geliştirme ve Doğrulama Komutları
 
@@ -14,22 +14,23 @@ Gereksinim: **Node.js >= 22.22.0** (geliştirme ortamında `v24.24.0` kullanılm
 # Bağımlılıkları yükle
 npm install
 
-# İsteğe bağlı: .env.example dosyasından .env oluştur
+# İsteğe bağlı: .env.example ve .dev.vars.example kopyala (gerçek sırları asla Git'e ekleme)
 cp .env.example .env
+cp .dev.vars.example .dev.vars
 
-# Yerel geliştirme sunucusunu başlat (http://localhost:5173)
+# Yerel Cloudflare D1 (pok-staging) üzerine 0000–0004 migration'larını uygula
+npx wrangler d1 migrations apply pok-staging --local
+
+# Workers geliştirme sunucusunu başlat (Vite + @cloudflare/vite-plugin)
 npm run dev
 
 # Veritabanı şema migration üretimi (şema değiştiğinde)
 npx drizzle-kit generate
 
-# İlk yönetici hesabını güvenli ortam değişkenleriyle oluşturma / yetkileme
-POK_ADMIN_EMAIL=admin@pok.com.tr POK_ADMIN_PASSWORD='...' npm run admin:bootstrap
-
-# Tip kontrolü, lint, testler ve üretim derlemesi
+# Tip kontrolü, lint, testler (Miniflare D1 & R2 dahil) ve Worker derlemesi
 npm run typecheck
 npm run lint
-npm test
+npx vitest run
 npm run build
 ```
 

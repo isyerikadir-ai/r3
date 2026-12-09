@@ -862,3 +862,39 @@ export const systemSettings = sqliteTable("system_settings", {
     .notNull()
     .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
 });
+
+export type PrivateFileScope = "project_delivery" | "ticket_attachment" | "admin_internal";
+
+/**
+ * Aşama 7: Cloudflare R2 özel (private) dosya metadata tablosu.
+ * Dosya içeriği kesinlikle D1'de saklanmaz; yalnızca R2 private bucket içinde UUID anahtarıyla tutulur.
+ */
+export const privateFiles = sqliteTable(
+  "private_files",
+  {
+    id: text("id").primaryKey(),
+    ownerCustomerId: text("owner_customer_id").references(() => customers.id, {
+      onDelete: "restrict",
+    }),
+    projectId: text("project_id").references(() => projects.id, { onDelete: "cascade" }),
+    ticketId: text("ticket_id").references(() => supportTickets.id, { onDelete: "cascade" }),
+    scope: text("scope").$type<PrivateFileScope>().notNull(),
+    originalFileName: text("original_file_name").notNull(),
+    r2Key: text("r2_key").notNull().unique(),
+    mimeType: text("mime_type").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    sha256Hex: text("sha256_hex").notNull(),
+    uploadedByUserId: text("uploaded_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    uploadedByRole: text("uploaded_by_role").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [
+    index("idx_private_files_customer").on(table.ownerCustomerId, table.createdAt),
+    index("idx_private_files_ticket").on(table.ticketId, table.createdAt),
+    index("idx_private_files_project").on(table.projectId, table.createdAt),
+  ],
+);

@@ -1,5 +1,10 @@
-import { LocalSqliteAdapter } from "./adapters/localSqlite";
 import type { AppDatabase, IDatabaseAdapter } from "./ports";
+import {
+  createNodeLocalDatabaseBundle,
+  getNodeLocalDatabase,
+  resetNodeLocalDatabaseForTests,
+} from "~/server/runtime/localFallback";
+import { getActiveRequestRuntime } from "~/server/runtime/requestContext";
 
 export type { AppDatabase, IDatabaseAdapter } from "./ports";
 
@@ -9,38 +14,30 @@ export interface DatabaseBundle {
   dbPath: string;
 }
 
-let singletonAdapter: LocalSqliteAdapter | null = null;
-
 /**
- * Verilen SQLite yoluyla kalıcı veritabanı adaptörü oluşturur.
+ * Verilen SQLite yoluyla yerel kalıcı veritabanı adaptörü oluşturur (yalnızca Node testleri ve CLI için).
  */
 export function createDatabaseBundle(customDbPath?: string): DatabaseBundle {
-  const adapter = new LocalSqliteAdapter(customDbPath);
-  return {
-    adapter,
-    db: adapter.db,
-    dbPath: adapter.location,
-  };
+  return createNodeLocalDatabaseBundle(customDbPath);
 }
 
 /**
- * Aktif ortamın veritabanı adaptörünü döner.
- * İş mantığı ve rotalar `better-sqlite3` yerine yalnızca `adapter` / `db` arayüzlerini kullanır.
+ * Aktif ortamın veritabanı adaptörünü döner:
+ * - Cloudflare Workers isteği içindeyse `env.DB` ile oluşturulmuş `D1DatabaseAdapter`
+ * - Yerel Node/Vitest ortamındaysa `LocalSqliteAdapter`
  */
 export function getLocalDatabase(): DatabaseBundle {
-  if (!singletonAdapter) {
-    singletonAdapter = new LocalSqliteAdapter();
+  const activeRuntime = getActiveRequestRuntime();
+  if (activeRuntime) {
+    return {
+      adapter: activeRuntime.adapter,
+      db: activeRuntime.adapter.db,
+      dbPath: activeRuntime.adapter.location,
+    };
   }
-  return {
-    adapter: singletonAdapter,
-    db: singletonAdapter.db,
-    dbPath: singletonAdapter.location,
-  };
+  return getNodeLocalDatabase();
 }
 
 export function resetLocalDatabaseForTests() {
-  if (singletonAdapter) {
-    singletonAdapter.close();
-    singletonAdapter = null;
-  }
+  resetNodeLocalDatabaseForTests();
 }

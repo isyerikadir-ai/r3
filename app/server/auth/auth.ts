@@ -5,7 +5,9 @@ import { eq } from "drizzle-orm";
 import type { IDatabaseAdapter } from "~/server/db/ports";
 import { getLocalDatabase } from "~/server/db/client";
 import { accounts, sessions, users, verificationTokens } from "~/server/db/schema";
-import { getLocalEmailProvider, type IEmailProvider } from "~/server/services/email";
+import { getNodeLocalEmailProvider } from "~/server/runtime/localFallback";
+import { getActiveRequestRuntime, readServerSecret } from "~/server/runtime/requestContext";
+import type { IEmailProvider } from "~/server/services/email";
 import { recordAuditLog } from "~/server/services/security";
 
 export interface AuthConfigOptions {
@@ -13,13 +15,15 @@ export interface AuthConfigOptions {
   emailProvider?: IEmailProvider;
   baseURL?: string;
   secret?: string;
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 const DEFAULT_DEV_SECRET = "pok-local-dev-only-secret-change-in-production-32bytes";
 
 export function resolveAuthBaseUrl(request?: Request): string {
-  if (process.env.BETTER_AUTH_URL) {
-    return process.env.BETTER_AUTH_URL;
+  const configured = readServerSecret("BETTER_AUTH_URL");
+  if (configured) {
+    return configured;
   }
   if (request) {
     return new URL(request.url).origin;
@@ -29,13 +33,15 @@ export function resolveAuthBaseUrl(request?: Request): string {
 
 /**
  * Better Auth örneğini fabrika deseniyle oluşturur.
- * `IDatabaseAdapter` soyutlaması sayesinde yerel SQLite ve gelecek Cloudflare D1 ile uyumludur.
+ * `IDatabaseAdapter` soyutlaması sayesinde yerel SQLite ve Cloudflare D1 ile uyumludur.
+ * Cloudflare üzerinde `CF-Connecting-IP` başlığını ve varsa `ctx.waitUntil` kancasını kullanır.
  */
 export function createAuthInstance({
   adapter,
-  emailProvider = getLocalEmailProvider(),
+  emailProvider = getActiveRequestRuntime()?.emailProvider ?? getNodeLocalEmailProvider(),
   baseURL = resolveAuthBaseUrl(),
-  secret = process.env.BETTER_AUTH_SECRET || DEFAULT_DEV_SECRET,
+  secret = readServerSecret("BETTER_AUTH_SECRET") || DEFAULT_DEV_SECRET,
+  waitUntil = getActiveRequestRuntime()?.waitUntil,
 }: AuthConfigOptions) {
   const { db } = adapter;
   const isHttps = baseURL.startsWith("https://");
@@ -46,7 +52,14 @@ export function createAuthInstance({
     baseURL,
     basePath: "/api/auth",
     secret,
-    trustedOrigins: [baseURL, "https://pok.com.tr", "http://localhost:5173", "http://localhost:4173"],
+    trustedOrigins: [
+      baseURL,
+      "https://pok.com.tr",
+      "https://*.workers.dev",
+      "http://localhost:5173",
+      "http://localhost:4173",
+      "http://localhost:8787",
+    ],
     database: drizzleAdapter(db, {
       provider: "sqlite",
       transaction: false,
@@ -207,6 +220,16 @@ export function createAuthInstance({
         sameSite: "lax",
         path: "/",
       },
+      ipAddress: {
+        ipAddressHeaders: ["cf-connecting-ip"],
+      },
+      ...(waitUntil
+        ? {
+            backgroundTasks: {
+              handler: waitUntil,
+            },
+          }
+        : {}),
     },
     databaseHooks: {
       user: {
@@ -262,8 +285,23 @@ export function createAuthInstance({
 let cachedAuth: ReturnType<typeof createAuthInstance> | null = null;
 let cachedAuthBaseUrl: string | null = null;
 
+/**
+ * Cloudflare Workers ortamında her istek için request-scoped `env.DB` binding ile yeni
+ * Better Auth örneği döner (global DB/auth önbelleği tutulmaz).
+ * Yerel Node/Vitest ortamında test performansı için yerel önbelleği kullanır.
+ */
 export function getAuth(request?: Request) {
   const baseURL = resolveAuthBaseUrl(request);
+  const activeRuntime = getActiveRequestRuntime();
+  if (activeRuntime) {
+    return createAuthInstance({
+      adapter: activeRuntime.adapter,
+      emailProvider: activeRuntime.emailProvider,
+      baseURL,
+      secret: activeRuntime.secrets.BETTER_AUTH_SECRET,
+      waitUntil: activeRuntime.waitUntil,
+    });
+  }
   if (!cachedAuth || cachedAuthBaseUrl !== baseURL) {
     const { adapter } = getLocalDatabase();
     cachedAuth = createAuthInstance({ adapter, baseURL });

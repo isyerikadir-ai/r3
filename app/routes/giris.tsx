@@ -1,14 +1,14 @@
 import { useState } from "react";
 import { Form, Link, redirect, useActionData, useLoaderData, useNavigation, type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
 import { PublicLayout } from "~/components/layout";
-import { Alert, Badge, Button, Card, CardBody, Checkbox, Input } from "~/components/ui";
+import { Alert, Badge, Button, Card, CardBody, Checkbox, Input, TurnstileWidget } from "~/components/ui";
 import { buildPageMeta } from "~/lib/seo";
 import { getAuth } from "~/server/auth/auth";
 import { getAuthenticatedContext } from "~/server/auth/session";
 import { getLocalDatabase } from "~/server/db/client";
 import { users } from "~/server/db/schema";
 import { assertSameOrigin, getClientIp, recordAuditLog } from "~/server/services/security";
-import { getRateLimiter, getTurnstileVerifier } from "~/server/services/securityPorts";
+import { getRateLimiter, getTurnstileSiteKey, getTurnstileVerifier } from "~/server/services/securityPorts";
 import { eq } from "drizzle-orm";
 
 export function meta() {
@@ -34,7 +34,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (ctx) {
     throw redirect(redirectTo);
   }
-  return { redirectTo };
+  return { redirectTo, turnstileSiteKey: getTurnstileSiteKey() };
 }
 
 interface LoginActionResult {
@@ -170,7 +170,10 @@ export async function action({ request }: ActionFunctionArgs): Promise<LoginActi
 }
 
 export default function GirisPage() {
-  const { redirectTo } = useLoaderData<{ redirectTo: string }>();
+  const { redirectTo, turnstileSiteKey } = useLoaderData<{
+    redirectTo: string;
+    turnstileSiteKey: string | null;
+  }>();
   const actionData = useActionData<LoginActionResult>();
   const navigation = useNavigation();
   const isSubmitting = navigation.state === "submitting";
@@ -248,6 +251,8 @@ export default function GirisPage() {
                   Şifremi Unuttum
                 </Link>
               </div>
+
+              <TurnstileWidget siteKey={turnstileSiteKey} action="login" />
 
               <Button type="submit" className="w-full" loading={isSubmitting}>
                 Giriş Yap

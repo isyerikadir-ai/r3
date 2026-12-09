@@ -1,3 +1,8 @@
+import { getNodeLocalStorage } from "~/server/runtime/localFallback";
+import { getActiveRequestRuntime, readServerSecret } from "~/server/runtime/requestContext";
+import type { IPrivateStorage } from "~/server/services/privateFiles";
+import { CloudflareTurnstileVerifier } from "~/server/services/turnstile";
+
 export interface TurnstileResult {
   success: boolean;
   reason?: string;
@@ -8,7 +13,7 @@ export interface ITurnstileVerifier {
 }
 
 /**
- * Aşama 7'de Cloudflare Turnstile `siteverify` API'sine bağlanacak arayüzün yerel karşılığı.
+ * Yalnızca açık test override'ı için yedek doğrulayıcı.
  */
 export class LocalTurnstileVerifier implements ITurnstileVerifier {
   async verify(_token: string | null | undefined, _remoteIp: string): Promise<TurnstileResult> {
@@ -27,7 +32,7 @@ export interface IRateLimiter {
 }
 
 /**
- * Brute-force denemelerine karşı yerel hız sınırlayıcı.
+ * Brute-force denemelerine karşı hız sınırlayıcı.
  */
 export class InMemoryRateLimiter implements IRateLimiter {
   private readonly buckets = new Map<string, { count: number; resetAt: number }>();
@@ -53,15 +58,54 @@ export class InMemoryRateLimiter implements IRateLimiter {
       retryAfterSeconds: 0,
     };
   }
+
+  clear() {
+    this.buckets.clear();
+  }
 }
 
 const globalRateLimiter = new InMemoryRateLimiter();
-const globalTurnstile = new LocalTurnstileVerifier();
+let testTurnstileOverride: ITurnstileVerifier | null = null;
 
 export function getRateLimiter(): IRateLimiter {
+  const active = getActiveRequestRuntime();
+  if (active) {
+    return active.rateLimiter;
+  }
   return globalRateLimiter;
 }
 
 export function getTurnstileVerifier(): ITurnstileVerifier {
-  return globalTurnstile;
+  if (testTurnstileOverride) {
+    return testTurnstileOverride;
+  }
+  const active = getActiveRequestRuntime();
+  if (active) {
+    return active.turnstile;
+  }
+  return new CloudflareTurnstileVerifier({
+    secretKey: readServerSecret("TURNSTILE_SECRET_KEY"),
+    enforceWhenUnconfigured: readServerSecret("POK_TURNSTILE_ENFORCE") === "true",
+  });
+}
+
+export function getTurnstileSiteKey(): string | null {
+  const key = readServerSecret("TURNSTILE_SITE_KEY")?.trim();
+  return key || null;
+}
+
+export function getPrivateStorage(): IPrivateStorage {
+  const active = getActiveRequestRuntime();
+  if (active) {
+    return active.storage;
+  }
+  return getNodeLocalStorage();
+}
+
+export function setTurnstileVerifierForTests(verifier: ITurnstileVerifier | null): void {
+  testTurnstileOverride = verifier;
+}
+
+export function resetRateLimiterForTests(): void {
+  globalRateLimiter.clear();
 }

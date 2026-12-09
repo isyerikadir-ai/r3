@@ -53,7 +53,7 @@ import {
   managePublicInquiryByStaff,
   matchWhatsappConversationByStaff,
 } from "~/server/repositories/supportRepository";
-import { getLocalEmailProvider } from "~/server/services/email";
+import { getLocalEmailProvider } from "~/server/services/localEmail.node";
 import { loader as destekTakipLoader } from "~/routes/destek-takip";
 import { action as girisAction } from "~/routes/giris";
 import { action as iletisimAction, loader as iletisimLoader } from "~/routes/iletisim";

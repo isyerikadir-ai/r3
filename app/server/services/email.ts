@@ -1,6 +1,3 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-
 export interface OutgoingEmail {
   to: string;
   subject: string;
@@ -15,103 +12,125 @@ export interface EmailSendResult {
   provider: "local-preview" | "cloudflare";
   messageId?: string;
   errorCode?: string;
+  errorMessage?: string;
 }
 
 export interface IEmailProvider {
   send(email: OutgoingEmail): Promise<EmailSendResult>;
 }
 
-export interface DevEmailEntry {
-  id: string;
-  to: string;
-  subject: string;
-  templateKey: OutgoingEmail["templateKey"];
-  actionUrl: string;
-  text: string;
-  sentAtIso: string;
+export type CloudflareEmailMode = "cloudflare-free-restricted" | "cloudflare-paid";
+
+export interface CloudflareEmailProviderOptions {
+  binding?: SendEmail | null;
+  fromAddress?: string | null;
+  fromName?: string;
+  mode?: CloudflareEmailMode;
+  verifiedRecipients?: string[];
 }
 
-const DEFAULT_OUTBOX_FILE = resolve(process.cwd(), ".local-mail/outbox.json");
-
 /**
- * Yerel geliştirme e-posta önizleme adaptörü.
- * Not: Token veya bağlantı asla production API yanıtlarında ya da normal UI ekranlarında dönülmez;
- * yalnızca yerel sunucu geliştirme günlüğüne ve test/önizleme deposuna kaydedilir.
- * Aşama 7'de Cloudflare Email Sending (Paid / harici sağlayıcı) ile değiştirilebilir.
+ * Cloudflare Email Sending (`send_email` binding) adaptörü.
+ * Önemli Free Plan Sınırı:
+ * - Workers Free planında yalnızca Cloudflare hesabında doğrulanmış alıcılara gönderim yapılabilir.
+ * - Genel müşteri adreslerine doğrulama/şifre sıfırlama e-postası göndermek için Workers Paid veya
+ *   ayrı onaylı harici e-posta sağlayıcısı gerekir. Free planda doğrulanmamış alıcıya sessizce
+ *   başarılı dönmez; açık hata kodu (`E_CF_FREE_UNVERIFIED_RECIPIENT`) döner.
+ * - Güvenlik gereği doğrulama/şifre sıfırlama bağlantılarını ve tokenları loglara ASLA yazmaz.
  */
-export class LocalPreviewEmailProvider implements IEmailProvider {
-  private readonly outboxFile: string | null;
-  private readonly entries: DevEmailEntry[] = [];
-  private shouldFail = false;
+export class CloudflareEmailProvider implements IEmailProvider {
+  private readonly binding: SendEmail | null;
+  private readonly fromAddress: string;
+  private readonly fromName: string;
+  private readonly mode: CloudflareEmailMode;
+  private readonly verifiedRecipients: Set<string>;
 
-  constructor(options?: { outboxFile?: string | null }) {
-    this.outboxFile = options?.outboxFile === undefined ? DEFAULT_OUTBOX_FILE : options.outboxFile;
-  }
-
-  setSimulateFailure(fail: boolean) {
-    this.shouldFail = fail;
+  constructor(options: CloudflareEmailProviderOptions) {
+    this.binding = options.binding ?? null;
+    this.fromAddress = options.fromAddress?.trim() || "";
+    this.fromName = options.fromName?.trim() || "POK.COM.TR";
+    this.mode = options.mode ?? "cloudflare-free-restricted";
+    this.verifiedRecipients = new Set(
+      (options.verifiedRecipients ?? [])
+        .map((e) => e.trim().toLowerCase())
+        .filter(Boolean),
+    );
   }
 
   async send(email: OutgoingEmail): Promise<EmailSendResult> {
-    if (this.shouldFail) {
+    const recipient = email.to.trim().toLowerCase();
+
+    if (!this.binding) {
       return {
         sent: false,
-        provider: "local-preview",
-        errorCode: "E_LOCAL_SIMULATED_SEND_FAILURE",
+        provider: "cloudflare",
+        errorCode: "E_CF_EMAIL_BINDING_MISSING",
+        errorMessage: "Cloudflare send_email binding (EMAIL) tanımlı değildir.",
       };
     }
 
-    const entry: DevEmailEntry = {
-      id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      to: email.to,
-      subject: email.subject,
-      templateKey: email.templateKey,
-      actionUrl: email.actionUrl,
-      text: email.text,
-      sentAtIso: new Date().toISOString(),
-    };
-
-    this.entries.push(entry);
-
-    if (this.outboxFile) {
-      mkdirSync(dirname(this.outboxFile), { recursive: true });
-      let existing: DevEmailEntry[];
-      try {
-        existing = JSON.parse(readFileSync(this.outboxFile, "utf8")) as DevEmailEntry[];
-      } catch {
-        existing = [];
-      }
-      const next = [...existing.slice(-49), entry];
-      writeFileSync(this.outboxFile, JSON.stringify(next, null, 2), "utf8");
+    if (!this.fromAddress || !this.fromAddress.includes("@")) {
+      return {
+        sent: false,
+        provider: "cloudflare",
+        errorCode: "E_CF_EMAIL_FROM_NOT_CONFIGURED",
+        errorMessage:
+          "Gönderen alan adı ve adresi (CLOUDFLARE_EMAIL_FROM) henüz yapılandırılmamıştır.",
+      };
     }
 
-    if (process.env.NODE_ENV !== "production" && process.env.VITEST !== "true") {
-      console.info(
-        `[POK DEV E-POSTA ÖNİZLEME] Kime: ${entry.to} | Konu: ${entry.subject} | Bağlantı: ${entry.actionUrl}`,
+    if (this.mode === "cloudflare-free-restricted" && !this.verifiedRecipients.has(recipient)) {
+      console.warn(
+        `[POK CLOUDFLARE EMAIL] Free plan sınırı nedeniyle gönderim reddedildi | şablon=${email.templateKey} | hata=E_CF_FREE_UNVERIFIED_RECIPIENT`,
       );
+      return {
+        sent: false,
+        provider: "cloudflare",
+        errorCode: "E_CF_FREE_UNVERIFIED_RECIPIENT",
+        errorMessage:
+          "Cloudflare Email Sending Free planı yalnızca hesapta doğrulanmış alıcılara gönderime izin verir; genel müşteri gönderimi için Workers Paid veya harici sağlayıcı gereklidir.",
+      };
     }
 
-    return {
-      sent: true,
-      provider: "local-preview",
-      messageId: entry.id,
-    };
-  }
-
-  getSentEmails(): DevEmailEntry[] {
-    return [...this.entries];
-  }
-
-  clear() {
-    this.entries.length = 0;
+    try {
+      const res = await this.binding.send({
+        from: { name: this.fromName, email: this.fromAddress },
+        to: [recipient],
+        subject: email.subject,
+        text: email.text,
+        html: email.html,
+      });
+      console.info(
+        `[POK CLOUDFLARE EMAIL] Gönderim tamamlandı | şablon=${email.templateKey} | messageId=${res.messageId ?? "ok"}`,
+      );
+      return {
+        sent: true,
+        provider: "cloudflare",
+        messageId: res.messageId,
+      };
+    } catch (err) {
+      const code = err instanceof Error ? err.name : "E_CF_EMAIL_SEND_FAILED";
+      console.error(
+        `[POK CLOUDFLARE EMAIL] Gönderim başarısız | şablon=${email.templateKey} | hata=${code}`,
+      );
+      return {
+        sent: false,
+        provider: "cloudflare",
+        errorCode: "E_CF_EMAIL_SEND_FAILED",
+        errorMessage: "Cloudflare Email Sending üzerinden e-posta iletilemedi.",
+      };
+    }
   }
 }
 
-let globalEmailProvider: LocalPreviewEmailProvider | null = null;
-
-export function getLocalEmailProvider(): LocalPreviewEmailProvider {
-  if (!globalEmailProvider) {
-    globalEmailProvider = new LocalPreviewEmailProvider();
+export class UnavailableEmailProvider implements IEmailProvider {
+  async send(email: OutgoingEmail): Promise<EmailSendResult> {
+    console.warn(`[POK EMAIL] Sağlayıcı yapılandırılmamış | şablon=${email.templateKey}`);
+    return {
+      sent: false,
+      provider: "cloudflare",
+      errorCode: "E_EMAIL_PROVIDER_UNAVAILABLE",
+      errorMessage: "Aktif e-posta gönderim sağlayıcısı yapılandırılmamıştır.",
+    };
   }
-  return globalEmailProvider;
 }

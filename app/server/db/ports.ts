@@ -16,6 +16,7 @@ export interface BookAppointmentAtomicInput {
   durationMin: number;
   anydeskConsent: boolean;
   notes?: string | null;
+  staffOverrideHours?: boolean;
 }
 
 export type BookAppointmentAtomicResult =
@@ -25,6 +26,18 @@ export type BookAppointmentAtomicResult =
       reason: "slot_conflict" | "slot_blocked" | "past_slot" | "outside_hours" | "rule_unconfigured";
       message: string;
     };
+
+export interface CancelAppointmentAtomicInput {
+  appointmentId: string;
+  nextStatus: "cancelled_by_customer" | "cancelled_by_admin" | "no_show" | "completed";
+  cancellationReason?: string | null;
+  cancelledByUserId?: string | null;
+  notes?: string | null;
+}
+
+export type CancelAppointmentAtomicResult =
+  | { ok: true }
+  | { ok: false; message: string };
 
 export interface DeductSupportMinutesInput {
   customerId: string;
@@ -48,6 +61,7 @@ export interface IDatabaseAdapter {
   assignNextOrderCode(): Promise<string>;
   assignNextSequenceCode(key: "ticket" | "inquiry" | "appointment", prefix: string): Promise<string>;
   bookAppointmentAtomic(input: BookAppointmentAtomicInput): Promise<BookAppointmentAtomicResult>;
+  cancelAppointmentAtomic(input: CancelAppointmentAtomicInput): Promise<CancelAppointmentAtomicResult>;
   deductSupportMinutesAtomic(input: DeductSupportMinutesInput): Promise<DeductSupportMinutesResult>;
   storeEmailVerificationTokenHash(
     rawToken: string,

@@ -37,7 +37,7 @@ import {
   startCheckoutOnExistingOrder,
 } from "~/server/repositories/orderRepository";
 import { createServiceProduct } from "~/server/repositories/packageRepository";
-import { getLocalEmailProvider } from "~/server/services/email";
+import { getLocalEmailProvider } from "~/server/services/localEmail.node";
 import {
   computeShopierWebhookSignature,
   parseDecimalMoneyToKurus,

@@ -7,12 +7,20 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import type {
   BookAppointmentAtomicInput,
   BookAppointmentAtomicResult,
+  CancelAppointmentAtomicInput,
+  CancelAppointmentAtomicResult,
   DeductSupportMinutesInput,
   DeductSupportMinutesResult,
   IDatabaseAdapter,
   TokenConsumeStatus,
 } from "~/server/db/ports";
+import { buildBaseSeedStatements } from "~/server/db/baseSeed";
 import * as schema from "~/server/db/schema";
+import {
+  getIstanbulCalendarParts,
+  LOCK_GRID_STEP_MS,
+  validateSlotOnServerGrid,
+} from "~/server/services/appointmentGrid";
 import { sha256Hex } from "~/server/services/security";
 
 const DEFAULT_DB_PATH = resolve(process.cwd(), "data/pok.local.sqlite");
@@ -20,143 +28,9 @@ const MIGRATIONS_FOLDER = resolve(process.cwd(), "drizzle");
 
 function seedBaseRows(sqlite: Database.Database) {
   const now = Date.now();
-  const insertRole = sqlite.prepare(`
-    INSERT OR IGNORE INTO roles (id, code, name, description, permissions_json, created_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-  insertRole.run(
-    "role-customer",
-    "customer",
-    "Müşteri",
-    "Varsayılan müşteri hesabı rolü",
-    JSON.stringify(["view_own_profile", "manage_own_tickets", "manage_own_appointments"]),
-    now,
-  );
-  insertRole.run(
-    "role-support",
-    "support",
-    "Destek Personeli",
-    "Gelecek destek ekibi rolü (fiyat/ayar/rol değiştirme yetkisi yoktur)",
-    JSON.stringify([
-      "view_own_profile",
-      "view_customers",
-      "manage_tickets",
-      "manage_appointments",
-      "view_audit_logs_limited",
-    ]),
-    now,
-  );
-  insertRole.run(
-    "role-admin",
-    "admin",
-    "Yönetici",
-    "Tam yetkili platform yöneticisi",
-    JSON.stringify([
-      "view_own_profile",
-      "view_customers",
-      "manage_customers",
-      "manage_tickets",
-      "manage_appointments",
-      "manage_package_prices",
-      "manage_projects",
-      "change_roles",
-      "manage_settings",
-      "view_audit_logs",
-    ]),
-    now,
-  );
-
-  sqlite
-    .prepare(
-      `INSERT OR IGNORE INTO customer_sequences (key, prefix, current_val, updated_at)
-       VALUES ('customer', 'M-', 100000, ?)`,
-    )
-    .run(now);
-  sqlite
-    .prepare(
-      `INSERT OR IGNORE INTO customer_sequences (key, prefix, current_val, updated_at)
-       VALUES ('order', 'ORD-', 0, ?)`,
-    )
-    .run(now);
-  sqlite
-    .prepare(
-      `INSERT OR IGNORE INTO customer_sequences (key, prefix, current_val, updated_at)
-       VALUES ('ticket', 'T-', 0, ?)`,
-    )
-    .run(now);
-  sqlite
-    .prepare(
-      `INSERT OR IGNORE INTO customer_sequences (key, prefix, current_val, updated_at)
-       VALUES ('inquiry', 'INQ-', 0, ?)`,
-    )
-    .run(now);
-  sqlite
-    .prepare(
-      `INSERT OR IGNORE INTO customer_sequences (key, prefix, current_val, updated_at)
-       VALUES ('appointment', 'RND-', 0, ?)`,
-    )
-    .run(now);
-
-  // Çalışma saatleri başlangıç kuralları:
-  // Çarşamba (3), Perşembe (4), Cuma (5): 21:00–22:00 açık.
-  // Pazartesi (1), Salı (2), Cumartesi (6), Pazar (0): henüz kesinleştirilmedi (kapalı).
-  const insertRule = sqlite.prepare(`
-    INSERT OR IGNORE INTO availability_rules (id, day_of_week, is_open, start_time_tr, end_time_tr, slot_duration_min, updated_at)
-    VALUES (?, ?, ?, ?, ?, 0, ?)
-  `);
-  const defaultDays: Array<{ dow: number; open: number; start: string | null; end: string | null }> = [
-    { dow: 0, open: 0, start: null, end: null },
-    { dow: 1, open: 0, start: null, end: null },
-    { dow: 2, open: 0, start: null, end: null },
-    { dow: 3, open: 1, start: "21:00", end: "22:00" },
-    { dow: 4, open: 1, start: "21:00", end: "22:00" },
-    { dow: 5, open: 1, start: "21:00", end: "22:00" },
-    { dow: 6, open: 0, start: null, end: null },
-  ];
-  for (const d of defaultDays) {
-    insertRule.run(`rule-dow-${d.dow}`, d.dow, d.open, d.start, d.end, now);
+  for (const stmt of buildBaseSeedStatements(now)) {
+    sqlite.prepare(stmt.sql).run(...stmt.params);
   }
-
-  const insertCategory = sqlite.prepare(`
-    INSERT OR IGNORE INTO service_categories (id, slug, name, description, sort_order, is_active, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-  `);
-  insertCategory.run(
-    "cat-web-design",
-    "web_design",
-    "Web Tasarımı",
-    "Kişiye ve kuruma özel web sitesi tasarımı",
-    1,
-    now,
-    now,
-  );
-  insertCategory.run(
-    "cat-setup",
-    "setup",
-    "Kurulum ve Yapılandırma",
-    "Alan adı, hosting, DNS, SSL ve kurumsal e-posta kurulumu",
-    2,
-    now,
-    now,
-  );
-  insertCategory.run(
-    "cat-support-monthly",
-    "support_monthly",
-    "Aylık Teknik Destek",
-    "Aylık 120 dakika AnyDesk uzaktan teknik destek",
-    3,
-    now,
-    now,
-  );
-  insertCategory.run(
-    "cat-support-extra",
-    "support_extra",
-    "Ek Destek",
-    "Ek 30 / 60 dakika uzaktan destek hizmetleri",
-    4,
-    now,
-    now,
-  );
 }
 
 /**
@@ -286,15 +160,65 @@ export class LocalSqliteAdapter implements IDatabaseAdapter {
   ): Promise<BookAppointmentAtomicResult> {
     const tx = this.sqlite.transaction((req: BookAppointmentAtomicInput): BookAppointmentAtomicResult => {
       const now = Date.now();
-      if (req.startUtcMs <= now) {
-        return {
-          ok: false,
-          reason: "past_slot",
-          message: "Geçmiş tarih veya saatlere randevu alınamaz.",
-        };
-      }
+      let endUtcMs = req.startUtcMs + req.durationMin * 60_000;
+      let lockSlots: number[] = [];
 
-      const endUtcMs = req.startUtcMs + req.durationMin * 60_000;
+      if (req.staffOverrideHours) {
+        if (req.startUtcMs <= now) {
+          return {
+            ok: false,
+            reason: "past_slot",
+            message: "Geçmiş tarih veya saatlere randevu alınamaz.",
+          };
+        }
+        if (req.durationMin !== 30 && req.durationMin !== 60) {
+          return {
+            ok: false,
+            reason: "rule_unconfigured",
+            message: "Randevu süresi 30 veya 60 dakika olmalıdır.",
+          };
+        }
+        for (let t = req.startUtcMs; t < endUtcMs; t += LOCK_GRID_STEP_MS) {
+          lockSlots.push(t);
+        }
+      } else {
+        const trStart = getIstanbulCalendarParts(req.startUtcMs);
+        const rule = this.sqlite
+          .prepare(
+            `SELECT day_of_week, is_open, start_time_tr, end_time_tr
+             FROM availability_rules
+             WHERE day_of_week = ?
+             LIMIT 1`,
+          )
+          .get(trStart.dayOfWeek) as
+          | {
+              day_of_week: number;
+              is_open: number;
+              start_time_tr: string | null;
+              end_time_tr: string | null;
+            }
+          | undefined;
+
+        const gridCheck = validateSlotOnServerGrid({
+          startUtcMs: req.startUtcMs,
+          durationMin: req.durationMin,
+          rule: rule
+            ? {
+                dayOfWeek: rule.day_of_week,
+                isOpen: Boolean(rule.is_open),
+                startTimeTr: rule.start_time_tr,
+                endTimeTr: rule.end_time_tr,
+              }
+            : null,
+          nowMs: now,
+        });
+
+        if (!gridCheck.ok) {
+          return gridCheck;
+        }
+        endUtcMs = gridCheck.endUtcMs;
+        lockSlots = gridCheck.lockSlots;
+      }
 
       const blocked = this.sqlite
         .prepare(
@@ -327,12 +251,6 @@ export class LocalSqliteAdapter implements IDatabaseAdapter {
           reason: "slot_conflict",
           message: "Bu zaman aralığı az önce başka bir müşteri tarafından rezerve edildi.",
         };
-      }
-
-      const lockStepMs = 30 * 60_000;
-      const lockSlots: number[] = [];
-      for (let t = req.startUtcMs; t < endUtcMs; t += lockStepMs) {
-        lockSlots.push(t);
       }
 
       for (const slotTs of lockSlots) {
@@ -404,6 +322,61 @@ export class LocalSqliteAdapter implements IDatabaseAdapter {
       }
       throw err;
     }
+  }
+
+  async cancelAppointmentAtomic(
+    input: CancelAppointmentAtomicInput,
+  ): Promise<CancelAppointmentAtomicResult> {
+    const tx = this.sqlite.transaction((req: CancelAppointmentAtomicInput): CancelAppointmentAtomicResult => {
+      const now = Date.now();
+      const res =
+        req.notes !== undefined
+          ? this.sqlite
+              .prepare(
+                `UPDATE appointments
+                 SET status = ?,
+                     cancellation_reason = COALESCE(?, cancellation_reason),
+                     cancelled_by_user_id = COALESCE(?, cancelled_by_user_id),
+                     notes = ?,
+                     updated_at = ?
+                 WHERE id = ?`,
+              )
+              .run(
+                req.nextStatus,
+                req.cancellationReason ?? null,
+                req.cancelledByUserId ?? null,
+                req.notes,
+                now,
+                req.appointmentId,
+              )
+          : this.sqlite
+              .prepare(
+                `UPDATE appointments
+                 SET status = ?,
+                     cancellation_reason = COALESCE(?, cancellation_reason),
+                     cancelled_by_user_id = COALESCE(?, cancelled_by_user_id),
+                     updated_at = ?
+                 WHERE id = ?`,
+              )
+              .run(
+                req.nextStatus,
+                req.cancellationReason ?? null,
+                req.cancelledByUserId ?? null,
+                now,
+                req.appointmentId,
+              );
+
+      if (res.changes === 0) {
+        return { ok: false, message: "Randevu bulunamadı." };
+      }
+
+      this.sqlite
+        .prepare(`DELETE FROM appointment_slot_locks WHERE appointment_id = ?`)
+        .run(req.appointmentId);
+
+      return { ok: true };
+    });
+    return tx.immediate(input);
   }
 
   async deductSupportMinutesAtomic(

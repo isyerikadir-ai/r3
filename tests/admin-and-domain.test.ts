@@ -38,7 +38,7 @@ import {
   updateServiceProduct,
 } from "~/server/repositories/packageRepository";
 import { createProjectRecord, getProjectHistory } from "~/server/repositories/projectRepository";
-import { getLocalEmailProvider } from "~/server/services/email";
+import { getLocalEmailProvider } from "~/server/services/localEmail.node";
 import { action as girisAction } from "~/routes/giris";
 import { action as kayitAction } from "~/routes/kayit";
 import { loader as verifyLoader } from "~/routes/eposta-dogrula";

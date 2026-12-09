@@ -8,6 +8,7 @@ export default tseslint.config(
       "build/**",
       "dist/**",
       ".react-router/**",
+      ".cloudflare/**",
       "node_modules/**",
       ".wrangler/**",
     ],

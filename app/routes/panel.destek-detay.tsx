@@ -4,9 +4,11 @@ import {
   useActionData,
   useLoaderData,
   useNavigation,
+  useSearchParams,
   type ActionFunctionArgs,
   type LoaderFunctionArgs,
 } from "react-router";
+import { Paperclip, ShieldCheck } from "lucide-react";
 import { Alert, Badge, Button, Card, CardBody, CardHeader, Textarea } from "~/components/ui";
 import {
   TICKET_CATEGORY_LABELS,
@@ -17,6 +19,7 @@ import { formatDateTimeIstanbul } from "~/lib/format";
 import { buildPageMeta } from "~/lib/seo";
 import { requireCustomerContext } from "~/server/auth/session";
 import { getLocalDatabase } from "~/server/db/client";
+import { listPrivateFilesForTicket } from "~/server/repositories/fileRepository";
 import {
   addCustomerTicketReply,
   getCustomerTicketDetail,
@@ -42,7 +45,8 @@ export async function loader({ request, params }: LoaderFunctionArgs) {
   if (!detail) {
     throw new Response("Destek talebi bulunamadı veya erişim yetkiniz yok.", { status: 404 });
   }
-  return { detail };
+  const attachments = await listPrivateFilesForTicket(db, ticketId);
+  return { detail, attachments };
 }
 
 export async function action({ request, params }: ActionFunctionArgs) {
@@ -72,7 +76,10 @@ export async function action({ request, params }: ActionFunctionArgs) {
 }
 
 export default function PanelDestekDetayPage() {
-  const { detail } = useLoaderData<typeof loader>();
+  const { detail, attachments } = useLoaderData<typeof loader>();
+  const [searchParams] = useSearchParams();
+  const fileOk = searchParams.get("fileOk");
+  const fileError = searchParams.get("fileError");
   const actionData = useActionData<{ ok?: string; error?: string }>();
   const navigation = useNavigation();
   const isSubmitting = navigation.state === "submitting";
@@ -180,6 +187,72 @@ export default function PanelDestekDetayPage() {
           oluşturabilirsiniz.
         </Alert>
       )}
+
+      <Card>
+        <CardHeader
+          title={`Özel Dosya Ekleri (${attachments.length})`}
+          description="Ekler yalnızca sizin oturumunuza ve yetkili destek ekibine açık private R2 alanında tutulur (.pdf, .png, .jpg, .webp, .txt)."
+        />
+        <CardBody className="space-y-4">
+          {fileOk && (
+            <Alert variant="success" title="Dosya Eklendi">
+              {fileOk} dosyası talebinize eklendi.
+            </Alert>
+          )}
+          {fileError && (
+            <Alert variant="danger" title="Dosya Yüklenemedi">
+              {fileError}
+            </Alert>
+          )}
+          {attachments.length > 0 && (
+            <div className="space-y-2">
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-3 py-2 text-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <Paperclip className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+                    <span className="font-medium text-[var(--color-text)]">{att.originalFileName}</span>
+                    <span className="text-[var(--color-text-muted)]">
+                      ({(att.sizeBytes / 1024).toFixed(1)} KB)
+                    </span>
+                  </div>
+                  <a
+                    href={`/api/files/${att.id}`}
+                    className="inline-flex items-center gap-1 text-[var(--color-primary)] hover:underline"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" /> Güvenli İndir
+                  </a>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {ticket.status !== "closed" && (
+            <Form
+              method="post"
+              action="/api/files/upload"
+              encType="multipart/form-data"
+              className="flex flex-wrap items-center gap-3 pt-2 border-t border-[var(--color-border)]"
+            >
+              <input type="hidden" name="scope" value="ticket_attachment" />
+              <input type="hidden" name="ticketId" value={ticket.id} />
+              <input type="hidden" name="returnTo" value={`/panel/destek/${ticket.id}`} />
+              <input
+                aria-label="Destek talebi dosyası seçin"
+                name="file"
+                type="file"
+                required
+                className="text-xs text-[var(--color-text-muted)] file:mr-2 file:rounded-lg file:border-0 file:bg-[var(--color-primary)] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-black"
+              />
+              <Button type="submit" variant="outline" size="sm">
+                Dosya Ekle
+              </Button>
+            </Form>
+          )}
+        </CardBody>
+      </Card>
     </div>
   );
 }

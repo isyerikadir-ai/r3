@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { eq } from "drizzle-orm";
-import { Form, Link, redirect, useActionData, useNavigation, type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
+import { Form, Link, redirect, useActionData, useLoaderData, useNavigation, type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
 import { z } from "zod";
 import { PublicLayout } from "~/components/layout";
-import { Alert, Badge, Button, Card, CardBody, Checkbox, Input } from "~/components/ui";
+import { Alert, Badge, Button, Card, CardBody, Checkbox, Input, TurnstileWidget } from "~/components/ui";
 import { buildPageMeta } from "~/lib/seo";
 import { getAuth } from "~/server/auth/auth";
 import { getAuthenticatedContext } from "~/server/auth/session";
@@ -16,7 +16,7 @@ import {
   recordConsent,
   validatePasswordPolicy,
 } from "~/server/services/security";
-import { getRateLimiter, getTurnstileVerifier } from "~/server/services/securityPorts";
+import { getRateLimiter, getTurnstileSiteKey, getTurnstileVerifier } from "~/server/services/securityPorts";
 
 export function meta() {
   return buildPageMeta({
@@ -32,7 +32,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   if (ctx) {
     throw redirect("/panel");
   }
-  return null;
+  return { turnstileSiteKey: getTurnstileSiteKey() };
 }
 
 const RegisterSchema = z.object({
@@ -221,6 +221,7 @@ export async function action({ request }: ActionFunctionArgs): Promise<ActionRes
 }
 
 export default function KayitPage() {
+  const loaderData = useLoaderData<typeof loader>();
   const actionData = useActionData<ActionResult>();
   const navigation = useNavigation();
   const isSubmitting = navigation.state === "submitting";
@@ -371,6 +372,8 @@ export default function KayitPage() {
                   onChange={(e) => setMarketingConsent(e.target.checked)}
                   label="İsteğe bağlı: Kampanya ve hizmet duyuruları için ticari elektronik ileti açık rızası veriyorum (zorunlu değildir)."
                 />
+
+                <TurnstileWidget siteKey={loaderData?.turnstileSiteKey} action="register" />
 
                 <Button type="submit" className="w-full" loading={isSubmitting}>
                   Kayıt Ol ve Doğrulama Bağlantısı Gönder

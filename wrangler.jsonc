@@ -1,0 +1,41 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "pok-com-tr-staging",
+  "main": "./workers/app.ts",
+  "compatibility_date": "2026-12-09",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pok-staging",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "drizzle"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "pok-staging-private"
+    }
+  ],
+  "send_email": [
+    {
+      "name": "EMAIL"
+    }
+  ],
+  "vars": {
+    "POK_STAGE": "staging",
+    "POK_EMAIL_MODE": "cloudflare-free-restricted",
+    "CLOUDFLARE_EMAIL_FROM": "",
+    "CLOUDFLARE_EMAIL_VERIFIED_RECIPIENTS": "",
+    "TURNSTILE_SITE_KEY": "",
+    "POK_TURNSTILE_ENFORCE": "false",
+    "R2_MAX_UPLOAD_BYTES": "5242880",
+    "SHOPIER_WEBHOOK_ENFORCE_HTTPS": "true",
+    "SHOPIER_API_BASE_URL": "https://api.shopier.com/v1"
+  }
+}
