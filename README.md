@@ -2,9 +2,9 @@
 
 Bu depo, **POK.COM.TR** platformunun teknik şartnamelerini, mimari karar kayıtlarını (ADR) ve React Router v8 + TypeScript + Tailwind CSS v4 tabanlı yerel uygulamasını içerir.
 
-## Mevcut Durum: Aşama 1 (Yerel Yazılım İskeleti ve Siyah-Sarı Tasarım Sistemi)
+## Mevcut Durum: Aşama 3 (Gerçek Üyelik, E-posta Doğrulama ve Müşteri Paneli)
 
-> **Not:** Cloudflare (Workers, D1, R2, Email Sending, Turnstile, DNS) ve gerçek Shopier/üyelik entegrasyonları plan doğrultusunda sonraki aşamalarda eklenecektir. Panellerde ve paketlerde gösterilen veriler Aşama 1 kapsamında **örnek (demo) veri** olarak işaretlenmiştir.
+> **Not:** Cloudflare (Workers, D1, R2, Email Sending, Turnstile, DNS) ve gerçek Shopier entegrasyonu plan doğrultusunda sonraki aşamalarda bağlanacaktır. Aşama 3 ile birlikte **Better Auth + Drizzle ORM + kalıcı yerel SQLite (`better-sqlite3`)** tabanlı gerçek üyelik, tek kullanımlık e-posta doğrulama, şifre sıfırlama, atomik `M-100001` müşteri numarası üretimi ve oturum korumalı Müşteri Paneli aktif edilmiştir.
 
 ## Yerel Geliştirme ve Doğrulama Komutları
 
@@ -14,8 +14,14 @@ Gereksinim: **Node.js >= 22.22.0** (geliştirme ortamında `v24.24.0` kullanılm
 # Bağımlılıkları yükle
 npm install
 
+# İsteğe bağlı: .env.example dosyasından .env oluştur
+cp .env.example .env
+
 # Yerel geliştirme sunucusunu başlat (http://localhost:5173)
 npm run dev
+
+# Veritabanı şema migration üretimi (şema değiştiğinde)
+npx drizzle-kit generate
 
 # Tip kontrolü, lint, testler ve üretim derlemesi
 npm run typecheck
@@ -24,15 +30,17 @@ npm test
 npm run build
 ```
 
+> **Yerel E-posta Önizlemesi:** Geliştirme ortamında doğrulama ve şifre sıfırlama bağlantıları üretim API yanıtlarına veya normal tarayıcı ekranlarına yazılmaz; sunucu geliştirme konsoluna ve Git dışı `.local-mail/outbox.json` dosyasına yönlendirilir.
+
 ## Proje Yapısı
 
 - `app/styles/tokens.css` & `app/app.css` — Siyah-sarı (`#0B0B0B`, `#171717`, `#222222`, `#FFD400`) tasarım tokenları
-- `app/components/ui/` — Ortak tasarım sistemi bileşenleri (`Button`, `Input`, `Select`, `Card`, `Modal`, `Dropdown`, `Table`, `Pagination`, `Toast`, `Alert`, `Badge`, `LoadingState`, `EmptyState`, `DemoBanner`)
+- `app/server/db/` & `drizzle/` — D1 uyumlu Drizzle SQLite şeması (`users`, `sessions`, `accounts`, `verification_tokens`, `roles`, `customer_sequences`, `customers`, `consent_records`, `audit_logs`) ve SQL migration dosyaları
+- `app/server/auth/` & `app/server/services/` — Better Auth yapılandırması, `EmailService`, atomik `M-100001` üretici, Turnstile/RateLimit arayüzleri ve güvenlik yardımcıları
+- `app/components/ui/` — Ortak tasarım sistemi bileşenleri
 - `app/components/layout/` — `Header`, `Navigation`, `Footer`, `PublicLayout`, `ResponsiveSidebar`, `DashboardLayout`
-- `app/services/ports/` — Gelecek Cloudflare / Shopier / E-posta entegrasyonları için port arayüzleri
-- `app/data/mock/` — Açıkça etiketlenmiş örnek (demo) veriler
-- `app/routes/` — Herkese açık sayfalar, kimlik/taslak yasal sayfalar, 14 menülü Müşteri Paneli ve 21 menülü Yönetici Paneli
-- `tests/` — Vitest tasarım sistemi, SEO ve rota testleri
+- `app/routes/` — Herkese açık sayfalar, `/kayit`, `/giris`, `/eposta-dogrula`, `/sifremi-unuttum`, `/sifre-sifirla`, oturum korumalı `/panel/*` ve rol kontrollü `/yonetim/*`
+- `tests/` — Vitest tasarım sistemi, SEO/sitemap ve 20 senaryolu üyelik/güvenlik/kalıcılık testleri
 
 ## Doküman Dizini (`docs/`)
 

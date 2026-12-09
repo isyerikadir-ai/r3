@@ -1,21 +1,9 @@
-import { Link } from "react-router";
-import { Calendar, Clock, CreditCard, Globe, Headphones, ShoppingBag } from "lucide-react";
-import {
-  Badge,
-  Card,
-  CardBody,
-  CardHeader,
-  DemoBanner,
-  Table,
-} from "~/components/ui";
-import {
-  MOCK_CUSTOMER_ORDERS,
-  MOCK_CUSTOMER_PROFILE,
-  MOCK_CUSTOMER_PROJECTS,
-  MOCK_SUPPORT_TICKETS,
-} from "~/data/mock/pokData";
+import { Link, useOutletContext } from "react-router";
+import { Calendar, Clock, CreditCard, Globe, Headphones, Shield, User } from "lucide-react";
+import { Alert, Badge, Card, CardBody, CardHeader } from "~/components/ui";
 import { formatDateTimeIstanbul } from "~/lib/format";
 import { buildPageMeta } from "~/lib/seo";
+import type { AuthenticatedContext } from "~/server/auth/session";
 
 export function meta() {
   return buildPageMeta({
@@ -27,168 +15,128 @@ export function meta() {
 }
 
 export default function PanelOverviewPage() {
-  const usedPct = Math.round(
-    (MOCK_CUSTOMER_PROFILE.usedMinutes / MOCK_CUSTOMER_PROFILE.totalMinutes) * 100,
-  );
+  const ctx = useOutletContext<AuthenticatedContext>();
+  const customerCode = ctx.customer?.customerCode ?? "Atanıyor";
+  const registeredAt = formatDateTimeIstanbul(new Date(ctx.user.createdAt).toISOString());
 
   return (
     <div className="space-y-6">
-      <DemoBanner area="Müşteri Paneli" />
-
-      {/* Üst Özet Kartları */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <Card>
           <CardBody className="space-y-1">
             <div className="text-xs text-[var(--color-text-muted)]">Müşteri Numarası</div>
             <div className="text-2xl font-mono font-bold text-[var(--color-primary)]">
-              {MOCK_CUSTOMER_PROFILE.customerCode}
+              {customerCode}
             </div>
-            <div className="text-xs text-[var(--color-text-muted)]">{MOCK_CUSTOMER_PROFILE.fullName}</div>
+            <div className="text-xs text-[var(--color-text-muted)]">{ctx.user.name}</div>
           </CardBody>
         </Card>
 
         <Card>
-          <CardBody className="space-y-2">
+          <CardBody className="space-y-1">
             <div className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
-              <span>Aylık Destek Süresi</span>
+              <span>Hesap Durumu</span>
+              <User className="w-4 h-4 text-[var(--color-primary)]" />
+            </div>
+            <div className="pt-1">
+              <Badge variant="success">Aktif (Doğrulanmış)</Badge>
+            </div>
+            <div className="text-xs text-[var(--color-text-muted)] pt-1 truncate">{ctx.user.email}</div>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardBody className="space-y-1">
+            <div className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+              <span>Kayıt Tarihi (TSİ)</span>
+              <Calendar className="w-4 h-4 text-[var(--color-primary)]" />
+            </div>
+            <div className="text-sm font-semibold pt-1">{registeredAt}</div>
+            <div className="text-xs text-[var(--color-text-muted)]">Rol: {ctx.user.role}</div>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardBody className="space-y-1">
+            <div className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
+              <span>Destek &amp; Ödeme Modülleri</span>
               <Clock className="w-4 h-4 text-[var(--color-primary)]" />
             </div>
-            <div className="text-2xl font-bold">
-              {MOCK_CUSTOMER_PROFILE.remainingMinutes} dk{" "}
-              <span className="text-xs font-normal text-[var(--color-text-muted)]">
-                / {MOCK_CUSTOMER_PROFILE.totalMinutes} dk kaldı
-              </span>
-            </div>
-            <div className="w-full h-2 rounded-full bg-[var(--color-surface-elevated)] overflow-hidden">
-              <div
-                className="h-full bg-[var(--color-primary)]"
-                style={{ width: `${100 - usedPct}%` }}
-                aria-label="Kalan destek süresi oranı"
-              />
-            </div>
-            <div className="text-[11px] text-[var(--color-text-muted)]">
-              Kullanılan: {MOCK_CUSTOMER_PROFILE.usedMinutes} dk (Demo)
-            </div>
-          </CardBody>
-        </Card>
-
-        <Card>
-          <CardBody className="space-y-1">
-            <div className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
-              <span>Yaklaşan Randevu (TSİ)</span>
-              <Calendar className="w-4 h-4 text-[var(--color-primary)]" />
-            </div>
-            <div className="text-sm font-semibold">
-              {formatDateTimeIstanbul(MOCK_CUSTOMER_PROFILE.nextAppointmentUtc)}
-            </div>
-            <div className="text-xs text-[var(--color-text-muted)]">AnyDesk · 30 dk (Örnek)</div>
-          </CardBody>
-        </Card>
-
-        <Card>
-          <CardBody className="space-y-1">
-            <div className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
-              <span>Son Ödeme Bilgisi</span>
-              <CreditCard className="w-4 h-4 text-[var(--color-primary)]" />
-            </div>
-            <div className="text-sm font-semibold">Shopier (Demo)</div>
+            <div className="text-sm font-semibold pt-1">Hazırlık Aşamasında</div>
             <div className="text-xs text-[var(--color-text-muted)]">
-              {MOCK_CUSTOMER_PROFILE.lastPaymentSummary}
+              Aşama 5–6 entegrasyonu bekleniyor
             </div>
           </CardBody>
         </Card>
       </div>
 
-      {/* Aktif Hizmetler & Hızlı İşlemler */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <Card className="lg:col-span-2">
-          <CardHeader
-            title="Son Siparişler ve Web Tasarım Projeleri (Demo)"
-            action={
-              <Link to="/panel/siparisler" className="text-xs font-medium text-[var(--color-primary)] hover:underline">
-                Tümünü gör →
-              </Link>
-            }
-          />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.orderCode}
-              data={MOCK_CUSTOMER_ORDERS}
-              columns={[
-                { key: "code", header: "Sipariş No", render: (r) => <span className="font-mono whitespace-nowrap">{r.orderCode}</span> },
-                { key: "name", header: "Hizmet", render: (r) => r.productName },
-                { key: "pay", header: "Ödeme", render: (r) => <Badge variant="warning">{r.paymentStatus}</Badge> },
-                { key: "ful", header: "Durum", render: (r) => r.fulfillmentStatus },
-              ]}
-            />
-          </CardBody>
-        </Card>
+      <Alert variant="info" title="Üyelik ve Hesap Sistemi Aktif">
+        Müşteri hesabınız kalıcı veritabanı ve sunucu oturumuyla korunmaktadır. Sipariş, Shopier
+        ödeme, web proje briefi, randevu ve 120 dakika destek takibi sonraki aşamalarda bu panele
+        bağlanacaktır (sahte sipariş/dakika verisi gösterilmez).
+      </Alert>
 
-        <Card>
-          <CardHeader title="Hızlı Erişim" />
-          <CardBody className="space-y-2.5 text-sm">
-            <Link
-              to="/panel/projeler/yeni-talep"
-              className="flex items-center gap-2.5 p-3 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-primary)] bg-[var(--color-surface-elevated)]"
-            >
-              <Globe className="w-4 h-4 text-[var(--color-primary)]" />
-              <span>Yeni Web Tasarım Briefi</span>
-            </Link>
-            <Link
-              to="/panel/destek/yeni"
-              className="flex items-center gap-2.5 p-3 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-primary)] bg-[var(--color-surface-elevated)]"
-            >
-              <Headphones className="w-4 h-4 text-[var(--color-primary)]" />
-              <span>Yeni Destek Talebi Aç</span>
-            </Link>
-            <Link
-              to="/panel/randevular"
-              className="flex items-center gap-2.5 p-3 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-primary)] bg-[var(--color-surface-elevated)]"
-            >
-              <Calendar className="w-4 h-4 text-[var(--color-primary)]" />
-              <span>Randevu Takvimini Gör</span>
-            </Link>
-            <Link
-              to="/panel/ek-hizmetler"
-              className="flex items-center gap-2.5 p-3 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-primary)] bg-[var(--color-surface-elevated)]"
-            >
-              <ShoppingBag className="w-4 h-4 text-[var(--color-primary)]" />
-              <span>Ek Hizmet / Süre İncele</span>
-            </Link>
-          </CardBody>
-        </Card>
-      </div>
-
-      {/* Açık Talepler & Projeler */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
-          <CardHeader title="Devam Eden Web Projeleri (Demo)" />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.projectCode}
-              data={MOCK_CUSTOMER_PROJECTS}
-              columns={[
-                { key: "code", header: "Proje", render: (r) => <span className="font-mono">{r.projectCode}</span> },
-                { key: "title", header: "Başlık", render: (r) => r.title },
-                { key: "status", header: "Aşama", render: (r) => <Badge variant="info">{r.status}</Badge> },
-              ]}
-            />
+          <CardHeader title="Hesap Bilgileriniz" />
+          <CardBody className="space-y-3 text-sm">
+            <div className="flex justify-between gap-4 border-b border-[var(--color-border)] pb-2">
+              <span className="text-[var(--color-text-muted)]">Müşteri Numarası</span>
+              <span className="font-mono font-semibold text-[var(--color-primary)]">{customerCode}</span>
+            </div>
+            <div className="flex justify-between gap-4 border-b border-[var(--color-border)] pb-2">
+              <span className="text-[var(--color-text-muted)]">Ad Soyad</span>
+              <span>{ctx.user.name}</span>
+            </div>
+            <div className="flex justify-between gap-4 border-b border-[var(--color-border)] pb-2">
+              <span className="text-[var(--color-text-muted)]">E-posta</span>
+              <span>{ctx.user.email}</span>
+            </div>
+            <div className="flex justify-between gap-4">
+              <span className="text-[var(--color-text-muted)]">Kayıt Tarihi</span>
+              <span>{registeredAt}</span>
+            </div>
           </CardBody>
         </Card>
 
         <Card>
-          <CardHeader title="Açık Destek Talepleri (Demo)" />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.ticketCode}
-              data={MOCK_SUPPORT_TICKETS}
-              columns={[
-                { key: "code", header: "Talep No", render: (r) => <span className="font-mono">{r.ticketCode}</span> },
-                { key: "sub", header: "Konu", render: (r) => r.subject },
-                { key: "src", header: "Kanal", render: (r) => r.source },
-                { key: "st", header: "Durum", render: (r) => <Badge variant="brand">{r.status}</Badge> },
-              ]}
-            />
+          <CardHeader title="Kullanılabilir Hesap İşlemleri" />
+          <CardBody className="space-y-2.5 text-sm">
+            <Link
+              to="/panel/profil"
+              className="flex items-center gap-2.5 p-3 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-primary)] bg-[var(--color-surface-elevated)]"
+            >
+              <User className="w-4 h-4 text-[var(--color-primary)]" />
+              <span>Profil Bilgilerini Düzenle &amp; E-posta Değiştir</span>
+            </Link>
+            <Link
+              to="/panel/guvenlik"
+              className="flex items-center gap-2.5 p-3 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-primary)] bg-[var(--color-surface-elevated)]"
+            >
+              <Shield className="w-4 h-4 text-[var(--color-primary)]" />
+              <span>Şifre Değiştir &amp; Tüm Oturumları Yönet</span>
+            </Link>
+            <Link
+              to="/panel/siparisler"
+              className="flex items-center gap-2.5 p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] text-[var(--color-text-muted)]"
+            >
+              <CreditCard className="w-4 h-4" />
+              <span>Siparişler ve Ödemeler (Aşama 5&apos;te açılacak)</span>
+            </Link>
+            <Link
+              to="/panel/destek"
+              className="flex items-center gap-2.5 p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] text-[var(--color-text-muted)]"
+            >
+              <Headphones className="w-4 h-4" />
+              <span>Destek &amp; Randevular (Aşama 6&apos;da açılacak)</span>
+            </Link>
+            <Link
+              to="/panel/projeler"
+              className="flex items-center gap-2.5 p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] text-[var(--color-text-muted)]"
+            >
+              <Globe className="w-4 h-4" />
+              <span>Web Tasarım Projeleri (Aşama 5–6&apos;da açılacak)</span>
+            </Link>
           </CardBody>
         </Card>
       </div>

@@ -9,6 +9,7 @@ export function ResponsiveSidebar({
   subtitle,
   mode,
   items,
+  showAdminSwitch = false,
   open,
   onClose,
 }: {
@@ -16,6 +17,7 @@ export function ResponsiveSidebar({
   subtitle: string;
   mode: "customer" | "admin";
   items: NavLinkItem[];
+  showAdminSwitch?: boolean;
   open: boolean;
   onClose: () => void;
 }) {
@@ -77,14 +79,20 @@ export function ResponsiveSidebar({
       </div>
 
       <div className="p-3 border-t border-[var(--color-border)] space-y-2">
-        <Link
-          to={isAdmin ? "/panel" : "/yonetim"}
-          onClick={onClose}
-          className="flex items-center justify-center gap-2 w-full py-2 px-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] text-xs font-medium text-[var(--color-text)] hover:border-[var(--color-primary)]"
-        >
-          {isAdmin ? <UserCheck className="w-3.5 h-3.5 text-[var(--color-primary)]" /> : <ShieldAlert className="w-3.5 h-3.5 text-[var(--color-primary)]" />}
-          <span>{isAdmin ? "Müşteri Paneli Görünümü" : "Yönetici Paneli Görünümü"}</span>
-        </Link>
+        {(isAdmin || showAdminSwitch) && (
+          <Link
+            to={isAdmin ? "/panel" : "/yonetim"}
+            onClick={onClose}
+            className="flex items-center justify-center gap-2 w-full py-2 px-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] text-xs font-medium text-[var(--color-text)] hover:border-[var(--color-primary)]"
+          >
+            {isAdmin ? (
+              <UserCheck className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+            ) : (
+              <ShieldAlert className="w-3.5 h-3.5 text-[var(--color-primary)]" />
+            )}
+            <span>{isAdmin ? "Müşteri Paneli" : "Yönetici Paneli"}</span>
+          </Link>
+        )}
         <Link
           to="/"
           onClick={onClose}
@@ -118,14 +126,20 @@ export function ResponsiveSidebar({
 export function DashboardLayout({
   mode,
   pageTitle,
+  sidebarSubtitle,
   items,
   headerBadge,
+  showAdminSwitch = false,
+  headerActions,
   children,
 }: {
   mode: "customer" | "admin";
   pageTitle: string;
+  sidebarSubtitle?: string;
   items: NavLinkItem[];
   headerBadge: string;
+  showAdminSwitch?: boolean;
+  headerActions?: ReactNode;
   children: ReactNode;
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -135,9 +149,10 @@ export function DashboardLayout({
     <div className="min-h-screen flex bg-[var(--color-background)] text-[var(--color-text)]">
       <ResponsiveSidebar
         title={isAdmin ? "POK Yönetim" : "POK Müşteri Paneli"}
-        subtitle={isAdmin ? "Yönetici İskeleti · Örnek Veri" : "Müşteri No: M-100001 (Demo)"}
+        subtitle={sidebarSubtitle ?? (isAdmin ? "Yönetici Hesabı" : "Müşteri Hesabı")}
         mode={mode}
         items={items}
+        showAdminSwitch={showAdminSwitch}
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
       />
@@ -145,8 +160,8 @@ export function DashboardLayout({
       <div className="flex-1 flex flex-col min-w-0">
         {isAdmin && (
           <div className="bg-[#2B2400] border-b border-[#665500] px-4 sm:px-6 py-1.5 text-xs font-medium text-[var(--color-primary)] flex items-center justify-between gap-2">
-            <span>YÖNETİM PANELİ MODU — Yerel geliştirme tasarım iskeleti (Kimlik doğrulama Aşama 3-4'te eklenecek)</span>
-            <span className="font-mono hidden sm:inline">ADMIN PREVIEW</span>
+            <span>YÖNETİM PANELİ MODU — Rol kontrollü yönetici alanı</span>
+            <span className="font-mono hidden sm:inline">ADMIN</span>
           </div>
         )}
 
@@ -163,8 +178,9 @@ export function DashboardLayout({
             <h1 className="text-base sm:text-lg font-semibold truncate">{pageTitle}</h1>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <Badge variant="brand">{headerBadge}</Badge>
+            {headerActions}
           </div>
         </header>
 

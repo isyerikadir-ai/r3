@@ -1,32 +1,26 @@
-import { useState } from "react";
-import { useLocation } from "react-router";
+import { eq } from "drizzle-orm";
 import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  CardBody,
-  CardHeader,
-  DemoBanner,
-  Dropdown,
-  EmptyState,
-  Input,
-  Pagination,
-  Select,
-  Table,
-  Textarea,
-  useToast,
-} from "~/components/ui";
-import {
-  MOCK_APPOINTMENTS,
-  MOCK_CUSTOMER_ORDERS,
-  MOCK_CUSTOMER_PROFILE,
-  MOCK_CUSTOMER_PROJECTS,
-  MOCK_PACKAGES,
-  MOCK_SUPPORT_TICKETS,
-} from "~/data/mock/pokData";
-import { formatCurrencyTry, formatDateTimeIstanbul } from "~/lib/format";
+  Form,
+  redirect,
+  useActionData,
+  useNavigation,
+  useOutletContext,
+  useLocation,
+  type ActionFunctionArgs,
+} from "react-router";
+import { z } from "zod";
+import { CUSTOMER_MENU_ITEMS } from "~/components/layout";
+import { Alert, Button, Card, CardBody, CardHeader, EmptyState, Input } from "~/components/ui";
 import { buildPageMeta } from "~/lib/seo";
+import { getAuth } from "~/server/auth/auth";
+import { requireCustomerContext, type AuthenticatedContext } from "~/server/auth/session";
+import { getLocalDatabase } from "~/server/db/client";
+import { customers, users } from "~/server/db/schema";
+import {
+  assertSameOrigin,
+  recordAuditLog,
+  validatePasswordPolicy,
+} from "~/server/services/security";
 
 export function meta({ location }: { location: { pathname: string } }) {
   return buildPageMeta({
@@ -37,251 +31,366 @@ export function meta({ location }: { location: { pathname: string } }) {
   });
 }
 
+const ProfileUpdateSchema = z.object({
+  firstName: z.string().trim().min(2, "Ad en az 2 karakter olmalıdır.").max(60),
+  lastName: z.string().trim().min(2, "Soyad en az 2 karakter olmalıdır.").max(60),
+  phone: z.string().trim().max(30).optional(),
+  companyName: z.string().trim().max(120).optional(),
+});
+
+interface PanelActionResult {
+  intent?: string;
+  okMessage?: string;
+  errorMessage?: string;
+  fieldErrors?: Record<string, string>;
+}
+
+export async function action({ request }: ActionFunctionArgs): Promise<PanelActionResult | Response> {
+  if (!assertSameOrigin(request)) {
+    return { errorMessage: "Güvenlik doğrulaması başarısız (Origin hatası)." };
+  }
+
+  const ctx = await requireCustomerContext(request);
+  const formData = await request.formData();
+  const intent = String(formData.get("intent") || "");
+  const auth = getAuth(request);
+  const { db } = getLocalDatabase();
+
+  if (intent === "signout") {
+    const res = await auth.api.signOut({ headers: request.headers, asResponse: true });
+    const headers = new Headers();
+    const cookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+    for (const c of cookies) headers.append("Set-Cookie", c);
+    return redirect("/giris", { headers });
+  }
+
+  if (intent === "revoke-all") {
+    await auth.api.revokeSessions({ headers: request.headers });
+    await recordAuditLog(db, {
+      actorUserId: ctx.user.id,
+      actorRole: ctx.user.role,
+      action: "USER_REVOKED_ALL_SESSIONS",
+      targetType: "user",
+      targetId: ctx.user.id,
+      request,
+    });
+    const res = await auth.api.signOut({ headers: request.headers, asResponse: true });
+    const headers = new Headers();
+    const cookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+    for (const c of cookies) headers.append("Set-Cookie", c);
+    return redirect("/giris", { headers });
+  }
+
+  if (intent === "update-profile") {
+    const raw = {
+      firstName: String(formData.get("firstName") || ""),
+      lastName: String(formData.get("lastName") || ""),
+      phone: String(formData.get("phone") || ""),
+      companyName: String(formData.get("companyName") || ""),
+    };
+    const parsed = ProfileUpdateSchema.safeParse(raw);
+    if (!parsed.success) {
+      const fieldErrors: Record<string, string> = {};
+      for (const issue of parsed.error.issues) {
+        const key = String(issue.path[0] ?? "form");
+        if (!fieldErrors[key]) fieldErrors[key] = issue.message;
+      }
+      return { intent, fieldErrors };
+    }
+
+    const fullName = `${parsed.data.firstName} ${parsed.data.lastName}`;
+    await db
+      .update(users)
+      .set({
+        firstName: parsed.data.firstName,
+        lastName: parsed.data.lastName,
+        name: fullName,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, ctx.user.id));
+
+    if (ctx.customer) {
+      await db
+        .update(customers)
+        .set({
+          phone: parsed.data.phone || null,
+          companyName: parsed.data.companyName || null,
+          updatedAt: new Date(),
+        })
+        .where(eq(customers.userId, ctx.user.id));
+    }
+
+    await recordAuditLog(db, {
+      actorUserId: ctx.user.id,
+      actorRole: ctx.user.role,
+      action: "CUSTOMER_PROFILE_UPDATED",
+      targetType: "user",
+      targetId: ctx.user.id,
+      request,
+    });
+
+    return { intent, okMessage: "Profil bilgileriniz güncellendi." };
+  }
+
+  if (intent === "change-email") {
+    const newEmail = String(formData.get("newEmail") || "").trim().toLowerCase();
+    if (!newEmail.includes("@")) {
+      return { intent, fieldErrors: { newEmail: "Geçerli bir e-posta adresi girin." } };
+    }
+    if (newEmail === ctx.user.email) {
+      return { intent, fieldErrors: { newEmail: "Yeni e-posta mevcut adresinizle aynı olamaz." } };
+    }
+    try {
+      await auth.api.changeEmail({
+        body: { newEmail, callbackURL: "/eposta-dogrula" },
+        headers: request.headers,
+      });
+      return {
+        intent,
+        okMessage:
+          "Yeni e-posta adresinize doğrulama bağlantısı gönderildi. Doğrulama tamamlanana kadar eski adresiniz aktif kalır.",
+      };
+    } catch {
+      return {
+        intent,
+        errorMessage: "E-posta değişikliği başlatılamadı (adres kullanımda olabilir).",
+      };
+    }
+  }
+
+  if (intent === "change-password") {
+    const currentPassword = String(formData.get("currentPassword") || "");
+    const newPassword = String(formData.get("newPassword") || "");
+    const confirmPassword = String(formData.get("confirmPassword") || "");
+
+    const fieldErrors: Record<string, string> = {};
+    if (!currentPassword) fieldErrors.currentPassword = "Mevcut şifrenizi girin.";
+    const policy = validatePasswordPolicy(newPassword);
+    if (policy) fieldErrors.newPassword = policy;
+    if (newPassword !== confirmPassword) fieldErrors.confirmPassword = "Yeni şifreler eşleşmiyor.";
+
+    if (Object.keys(fieldErrors).length > 0) {
+      return { intent, fieldErrors };
+    }
+
+    try {
+      await auth.api.changePassword({
+        body: {
+          currentPassword,
+          newPassword,
+          revokeOtherSessions: true,
+        },
+        headers: request.headers,
+      });
+      await recordAuditLog(db, {
+        actorUserId: ctx.user.id,
+        actorRole: ctx.user.role,
+        action: "USER_PASSWORD_CHANGED",
+        targetType: "user",
+        targetId: ctx.user.id,
+        request,
+      });
+      return {
+        intent,
+        okMessage: "Şifreniz başarıyla güncellendi ve diğer cihaz oturumları sonlandırıldı.",
+      };
+    } catch {
+      return {
+        intent,
+        errorMessage: "Mevcut şifre doğrulanamadı.",
+      };
+    }
+  }
+
+  return { errorMessage: "Desteklenmeyen işlem." };
+}
+
 export default function PanelSectionPage() {
   const { pathname } = useLocation();
-  const { pushToast } = useToast();
-  const [page, setPage] = useState(1);
+  const ctx = useOutletContext<AuthenticatedContext>();
+  const actionData = useActionData<PanelActionResult>();
+  const navigation = useNavigation();
+  const isSubmitting = navigation.state === "submitting";
+  const activeItem = CUSTOMER_MENU_ITEMS.find((item) => item.to === pathname);
 
   if (pathname === "/panel/profil") {
     return (
       <div className="space-y-6">
-        <DemoBanner area="Profilim" />
-        <Card>
-          <CardHeader title="Müşteri Bilgileri (Demo)" />
-          <CardBody className="grid sm:grid-cols-2 gap-4">
-            <Input id="p-code" label="Müşteri Numarası" value={MOCK_CUSTOMER_PROFILE.customerCode} readOnly />
-            <Input id="p-name" label="Ad Soyad" defaultValue={MOCK_CUSTOMER_PROFILE.fullName} />
-            <Input id="p-email" label="E-posta" defaultValue={MOCK_CUSTOMER_PROFILE.email} readOnly />
-            <Input id="p-phone" label="Telefon" defaultValue={MOCK_CUSTOMER_PROFILE.phone} />
-            <div className="sm:col-span-2">
-              <Button onClick={() => pushToast({ type: "info", title: "Demo Güncelleme", description: "Profil kaydı Aşama 3'te bağlanacaktır." })}>
-                Bilgileri Kaydet (Demo)
-              </Button>
-            </div>
-          </CardBody>
-        </Card>
-      </div>
-    );
-  }
+        {actionData?.okMessage && (
+          <Alert variant="success" title="Başarılı">
+            {actionData.okMessage}
+          </Alert>
+        )}
+        {actionData?.errorMessage && (
+          <Alert variant="danger" title="İşlem Başarısız">
+            {actionData.errorMessage}
+          </Alert>
+        )}
 
-  if (pathname === "/panel/siparisler" || pathname === "/panel/odemeler") {
-    return (
-      <div className="space-y-6">
-        <DemoBanner area={pathname === "/panel/odemeler" ? "Ödeme Geçmişim" : "Siparişlerim"} />
-        <Card>
-          <CardHeader title="Sipariş ve Shopier Ödeme Kayıtları (Demo)" />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.orderCode}
-              data={MOCK_CUSTOMER_ORDERS}
-              columns={[
-                { key: "code", header: "Sipariş No", render: (r) => <span className="font-mono">{r.orderCode}</span> },
-                { key: "name", header: "Hizmet", render: (r) => r.productName },
-                { key: "amt", header: "Tutar", render: (r) => formatCurrencyTry(r.amountKurus) },
-                { key: "pay", header: "Ödeme Durumu", render: (r) => <Badge variant="warning">{r.paymentStatus}</Badge> },
-                { key: "date", header: "Tarih (TSİ)", render: (r) => formatDateTimeIstanbul(r.createdAtUtc) },
-              ]}
-            />
-            <Pagination page={page} totalPages={1} onPageChange={setPage} />
-          </CardBody>
-        </Card>
-      </div>
-    );
-  }
-
-  if (pathname === "/panel/projeler") {
-    return (
-      <div className="space-y-6">
-        <DemoBanner area="Web Sitesi Projelerim" />
-        <Card>
-          <CardHeader title="Web Tasarım Projeleri (Demo)" />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.projectCode}
-              data={MOCK_CUSTOMER_PROJECTS}
-              columns={[
-                { key: "code", header: "Proje Kodu", render: (r) => <span className="font-mono">{r.projectCode}</span> },
-                { key: "title", header: "Proje", render: (r) => r.title },
-                { key: "st", header: "Durum", render: (r) => <Badge variant="info">{r.status}</Badge> },
-                { key: "rev", header: "Revizyon", render: (r) => r.revisionQuota },
-              ]}
-            />
-          </CardBody>
-        </Card>
-      </div>
-    );
-  }
-
-  if (pathname === "/panel/destek") {
-    return (
-      <div className="space-y-6">
-        <DemoBanner area="Destek Taleplerim" />
         <Card>
           <CardHeader
-            title="Birleşik Destek Talepleri (Web + WhatsApp · Demo)"
-            action={
-              <Dropdown
-                label="Kanal Filtresi"
-                items={[
-                  { id: "all", label: "Tümü (Demo)", onClick: () => {} },
-                  { id: "panel", label: "Müşteri Paneli", onClick: () => {} },
-                  { id: "wa", label: "WhatsApp Business", onClick: () => {} },
-                ]}
-              />
-            }
+            title="Profil Bilgilerim"
+            description="Yalnızca kendi müşteri kaydınızı görüntüleyebilir ve güncelleyebilirsiniz."
           />
           <CardBody>
-            <Table
-              rowKey={(r) => r.ticketCode}
-              data={MOCK_SUPPORT_TICKETS}
-              columns={[
-                { key: "code", header: "Talep No", render: (r) => <span className="font-mono">{r.ticketCode}</span> },
-                { key: "src", header: "Kaynak", render: (r) => r.source },
-                { key: "cat", header: "Kategori", render: (r) => r.category },
-                { key: "sub", header: "Konu", render: (r) => r.subject },
-                { key: "st", header: "Durum", render: (r) => <Badge variant="brand">{r.status}</Badge> },
-                { key: "min", header: "Süre", render: (r) => `${r.minutesUsed} dk` },
-              ]}
-            />
-          </CardBody>
-        </Card>
-      </div>
-    );
-  }
-
-  if (pathname === "/panel/destek/yeni") {
-    return (
-      <div className="space-y-6">
-        <DemoBanner area="Yeni Destek Talebi" />
-        <Card>
-          <CardHeader title="Yeni Destek Talebi Oluştur (Demo)" />
-          <CardBody className="space-y-4">
-            <Input id="t-sub" label="Konu" required placeholder="Sorunu kısaca özetleyin" />
-            <Select
-              id="t-cat"
-              label="Kategori"
-              options={[
-                { value: "web", label: "Web sitesi" },
-                { value: "windows", label: "Windows" },
-                { value: "macos", label: "macOS" },
-                { value: "linux", label: "Linux" },
-                { value: "mail", label: "Kurumsal e-posta" },
-                { value: "mobile_mail", label: "Telefon e-posta kurulumu" },
-                { value: "dns", label: "Alan adı / DNS / Hosting / SSL" },
-                { value: "other", label: "Diğer" },
-              ]}
-            />
-            <Textarea id="t-desc" label="Açıklama" required placeholder="Karşılaştığınız durumu detaylandırın..." />
-            <Button onClick={() => pushToast({ type: "info", title: "Demo Talep", description: "Talep numarası (T-2026-xxxxxx) Aşama 6'da üretilecektir." })}>
-              Talebi Gönder (Demo)
-            </Button>
-          </CardBody>
-        </Card>
-      </div>
-    );
-  }
-
-  if (pathname === "/panel/randevular") {
-    return (
-      <div className="space-y-6">
-        <DemoBanner area="Randevularım" />
-        <Alert variant="info" title="Türkiye Saati (Europe/Istanbul) ve AnyDesk">
-          Randevu takvimi Türkiye saatine göre sunulur. Uzaktan bağlantı yalnızca AnyDesk üzerinden ve sizin
-          açık onayınızla kurulur.
-        </Alert>
-        <Card>
-          <CardHeader title="Randevularım (Demo)" />
-          <CardBody>
-            <Table
-              rowKey={(r) => r.id}
-              data={MOCK_APPOINTMENTS}
-              columns={[
-                { key: "t", header: "Talep", render: (r) => <span className="font-mono">{r.ticketCode}</span> },
-                { key: "date", header: "Randevu Saati (TSİ)", render: (r) => formatDateTimeIstanbul(r.startUtc) },
-                { key: "dur", header: "Süre", render: (r) => `${r.durationMin} dk` },
-                { key: "ch", header: "Araç", render: (r) => r.channel },
-                { key: "st", header: "Durum", render: (r) => <Badge variant="success">{r.status}</Badge> },
-              ]}
-            />
-          </CardBody>
-        </Card>
-      </div>
-    );
-  }
-
-  if (pathname === "/panel/destek-paketi" || pathname === "/panel/destek-suresi") {
-    return (
-      <div className="space-y-6">
-        <DemoBanner area="Destek Paketi ve Kalan Süre" />
-        <div className="grid sm:grid-cols-3 gap-4">
-          <Card>
-            <CardBody>
-              <div className="text-xs text-[var(--color-text-muted)]">Aylık Hak</div>
-              <div className="text-2xl font-bold mt-1">{MOCK_CUSTOMER_PROFILE.totalMinutes} dk</div>
-            </CardBody>
-          </Card>
-          <Card>
-            <CardBody>
-              <div className="text-xs text-[var(--color-text-muted)]">Kullanılan (Demo)</div>
-              <div className="text-2xl font-bold mt-1">{MOCK_CUSTOMER_PROFILE.usedMinutes} dk</div>
-            </CardBody>
-          </Card>
-          <Card>
-            <CardBody>
-              <div className="text-xs text-[var(--color-text-muted)]">Kalan Süre (Demo)</div>
-              <div className="text-2xl font-bold text-[var(--color-primary)] mt-1">
-                {MOCK_CUSTOMER_PROFILE.remainingMinutes} dk
+            <Form method="post" className="grid sm:grid-cols-2 gap-4">
+              <input type="hidden" name="intent" value="update-profile" />
+              <Input
+                id="prof-code"
+                label="Müşteri Numarası"
+                value={ctx.customer?.customerCode ?? "Atanıyor"}
+                readOnly
+              />
+              <Input id="prof-email-ro" label="Aktif E-posta" value={ctx.user.email} readOnly />
+              <Input
+                id="prof-first"
+                name="firstName"
+                label="Ad"
+                required
+                defaultValue={ctx.user.firstName}
+                error={actionData?.fieldErrors?.firstName}
+              />
+              <Input
+                id="prof-last"
+                name="lastName"
+                label="Soyad"
+                required
+                defaultValue={ctx.user.lastName}
+                error={actionData?.fieldErrors?.lastName}
+              />
+              <Input
+                id="prof-phone"
+                name="phone"
+                label="Telefon (İsteğe bağlı)"
+                defaultValue={ctx.customer?.phone ?? ""}
+                placeholder="+90 5xx xxx xx xx"
+              />
+              <Input
+                id="prof-company"
+                name="companyName"
+                label="Firma / Marka Adı (İsteğe bağlı)"
+                defaultValue={ctx.customer?.companyName ?? ""}
+              />
+              <div className="sm:col-span-2">
+                <Button type="submit" loading={isSubmitting}>
+                  Profil Bilgilerini Güncelle
+                </Button>
               </div>
-            </CardBody>
-          </Card>
-        </div>
+            </Form>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader
+            title="E-posta Adresini Değiştir"
+            description="E-posta değiştirildiğinde yeni adresin tek kullanımlık bağlantıyla yeniden doğrulanması gerekir."
+          />
+          <CardBody>
+            <Form method="post" className="space-y-4 max-w-md">
+              <input type="hidden" name="intent" value="change-email" />
+              <Input
+                id="prof-new-email"
+                name="newEmail"
+                type="email"
+                label="Yeni E-posta Adresi"
+                required
+                error={actionData?.fieldErrors?.newEmail}
+              />
+              <Button type="submit" variant="outline" loading={isSubmitting}>
+                Yeni E-postaya Doğrulama Gönder
+              </Button>
+            </Form>
+          </CardBody>
+        </Card>
       </div>
     );
   }
 
-  if (pathname === "/panel/ek-hizmetler") {
+  if (pathname === "/panel/guvenlik") {
     return (
       <div className="space-y-6">
-        <DemoBanner area="Ek Hizmet Satın Al" />
-        <div className="grid md:grid-cols-2 gap-4">
-          {MOCK_PACKAGES.map((pkg) => (
-            <Card key={pkg.slug}>
-              <CardBody className="space-y-2">
-                <h3 className="font-bold">{pkg.name}</h3>
-                <p className="text-xs text-[var(--color-text-muted)]">{pkg.summary}</p>
-                <div className="text-xs font-semibold text-[var(--color-primary)]">
-                  {formatCurrencyTry(pkg.priceKurus)}
-                </div>
-              </CardBody>
-            </Card>
-          ))}
-        </div>
-      </div>
-    );
-  }
+        {actionData?.okMessage && (
+          <Alert variant="success" title="Başarılı">
+            {actionData.okMessage}
+          </Alert>
+        )}
+        {actionData?.errorMessage && (
+          <Alert variant="danger" title="İşlem Başarısız">
+            {actionData.errorMessage}
+          </Alert>
+        )}
 
-  if (pathname === "/panel/belgeler") {
-    return (
-      <div className="space-y-6">
-        <DemoBanner area="Belgelerim" />
-        <EmptyState
-          title="Henüz yüklenmiş özel dosya yok (Demo)"
-          description="Web sitesi görselleri, logo ve destek ekran görüntüleri Aşama 7'de özel R2 depolamaya bağlanacaktır."
-        />
+        <Card>
+          <CardHeader title="Şifre Değiştir" />
+          <CardBody>
+            <Form method="post" className="space-y-4 max-w-md">
+              <input type="hidden" name="intent" value="change-password" />
+              <Input
+                id="sec-cur"
+                name="currentPassword"
+                type="password"
+                label="Mevcut Şifre"
+                required
+                error={actionData?.fieldErrors?.currentPassword}
+              />
+              <Input
+                id="sec-new"
+                name="newPassword"
+                type="password"
+                label="Yeni Şifre"
+                required
+                hint="En az 10 karakter; büyük harf, küçük harf ve rakam içermelidir."
+                error={actionData?.fieldErrors?.newPassword}
+              />
+              <Input
+                id="sec-conf"
+                name="confirmPassword"
+                type="password"
+                label="Yeni Şifre Tekrarı"
+                required
+                error={actionData?.fieldErrors?.confirmPassword}
+              />
+              <Button type="submit" loading={isSubmitting}>
+                Şifreyi Güncelle
+              </Button>
+            </Form>
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader
+            title="Oturum Yönetimi"
+            description="Bu cihazdan çıkış yapabilir veya açık olan tüm oturumlarınızı sonlandırabilirsiniz."
+          />
+          <CardBody className="flex flex-wrap gap-3">
+            <Form method="post">
+              <input type="hidden" name="intent" value="signout" />
+              <Button type="submit" variant="outline" loading={isSubmitting}>
+                Mevcut Oturumu Kapat
+              </Button>
+            </Form>
+            <Form method="post">
+              <input type="hidden" name="intent" value="revoke-all" />
+              <Button type="submit" variant="danger" loading={isSubmitting}>
+                Tüm Cihazlardaki Oturumları Sonlandır
+              </Button>
+            </Form>
+          </CardBody>
+        </Card>
       </div>
     );
   }
 
   return (
     <div className="space-y-6">
-      <DemoBanner area="Hesap ve Güvenlik Ayarları" />
-      <Card>
-        <CardHeader title="Oturum ve Güvenlik Ayarları (Demo)" />
-        <CardBody className="space-y-3 text-sm text-[var(--color-text-muted)]">
-          <p>E-posta doğrulama durumu: Doğrulanmış (Örnek Demo Görünümü)</p>
-          <p>Şifre sıfırlama, oturum sonlandırma ve KVKK onay geçmişi Aşama 3&apos;te aktif edilecektir.</p>
-        </CardBody>
-      </Card>
+      <Alert variant="info" title={`${activeItem?.label ?? "Modül"} — Hazırlık Aşaması`}>
+        Bu bölüm (sipariş, Shopier ödeme, proje briefi, destek talebi, randevu ve dakika yönetimi)
+        sonraki aşamalarda aktif edilecektir. Gerçek kayıtlar oluşmadan sahte veri gösterilmez.
+      </Alert>
+      <EmptyState
+        title={`${activeItem?.label ?? "Modül"} Henüz Kullanılabilir Değil`}
+        description="Mevcut aşamada yalnızca üyelik, e-posta doğrulama, profil ve güvenlik ayarları aktiftir."
+      />
     </div>
   );
 }

@@ -32,6 +32,8 @@ tmp/
 *~
 
 # Local DB dumps & cryptographic keys (never commit)
+data/
+.local-mail/
 *.sqlite
 *.sqlite3
 *.db

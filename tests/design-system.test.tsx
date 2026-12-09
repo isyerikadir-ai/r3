@@ -15,6 +15,9 @@ import {
 import PortfoyPage from "~/routes/portfoy";
 import PaketlerPage from "~/routes/paketler";
 import SssPage from "~/routes/sss";
+import KayitPage from "~/routes/kayit";
+import GirisPage from "~/routes/giris";
+import { createMemoryRouter, RouterProvider } from "react-router";
 
 describe("POK Siyah-Sarı Tasarım Sistemi ve Ortak Bileşenler", () => {
   it("Button, Badge, Alert, Card, LoadingState ve EmptyState bileşenlerini doğru render eder", () => {
@@ -104,5 +107,19 @@ describe("POK Siyah-Sarı Tasarım Sistemi ve Ortak Bileşenler", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /AnyDesk ile nasıl destek alırım\?/i }));
     expect(screen.getByText(/Müşteri onayı olmadan bağlantı kurulmaz/i)).toBeInTheDocument();
+  });
+
+  it("Kayıt ve Giriş sayfaları form etiketleri, yardım metinleri ve erişilebilir düğmelerle render edilir", () => {
+    const router = createMemoryRouter(
+      [
+        { path: "/kayit", element: <KayitPage /> },
+        { path: "/giris", element: <GirisPage />, loader: () => ({ redirectTo: "/panel" }) },
+      ],
+      { initialEntries: ["/kayit"] },
+    );
+    render(<RouterProvider router={router} />);
+    expect(screen.getByLabelText(/^Ad/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/E-posta Adresi/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Kayıt Ol ve Doğrulama Bağlantısı Gönder/i })).toBeInTheDocument();
   });
 });

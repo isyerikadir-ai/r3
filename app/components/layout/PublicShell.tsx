@@ -61,13 +61,7 @@ export function Header() {
             to="/panel"
             className="px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap text-[var(--color-text-muted)] hover:text-[var(--color-primary)] border border-[var(--color-border)] hover:border-[var(--color-primary)] transition-colors"
           >
-            Panel (Demo)
-          </Link>
-          <Link
-            to="/yonetim"
-            className="px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap text-[var(--color-text-muted)] hover:text-[var(--color-primary)] border border-[var(--color-border)] hover:border-[var(--color-primary)] transition-colors"
-          >
-            Yönetim (Demo)
+            Müşteri Paneli
           </Link>
           <Link
             to="/giris"

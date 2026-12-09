@@ -1,8 +1,15 @@
-import { useState, type FormEvent } from "react";
-import { Link } from "react-router";
+import { useState } from "react";
+import { Form, Link, redirect, useActionData, useLoaderData, useNavigation, type ActionFunctionArgs, type LoaderFunctionArgs } from "react-router";
 import { PublicLayout } from "~/components/layout";
-import { Alert, Badge, Button, Card, CardBody, Input, useToast } from "~/components/ui";
+import { Alert, Badge, Button, Card, CardBody, Checkbox, Input } from "~/components/ui";
 import { buildPageMeta } from "~/lib/seo";
+import { getAuth } from "~/server/auth/auth";
+import { getAuthenticatedContext } from "~/server/auth/session";
+import { getLocalDatabase } from "~/server/db/client";
+import { users } from "~/server/db/schema";
+import { assertSameOrigin, getClientIp, recordAuditLog } from "~/server/services/security";
+import { getRateLimiter, getTurnstileVerifier } from "~/server/services/securityPorts";
+import { eq } from "drizzle-orm";
 
 export function meta() {
   return buildPageMeta({
@@ -13,69 +20,240 @@ export function meta() {
   });
 }
 
-export default function GirisPage() {
-  const { pushToast } = useToast();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [errors, setErrors] = useState<Record<string, string>>({});
+function sanitizeRedirectTarget(raw: string | null): string {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//")) {
+    return "/panel";
+  }
+  return raw;
+}
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    const next: Record<string, string> = {};
-    if (!email.includes("@")) next.email = "Geçerli bir e-posta adresi girin.";
-    if (password.length < 6) next.password = "Lütfen şifrenizi girin.";
-    setErrors(next);
+export async function loader({ request }: LoaderFunctionArgs) {
+  const ctx = await getAuthenticatedContext(request);
+  const url = new URL(request.url);
+  const redirectTo = sanitizeRedirectTarget(url.searchParams.get("redirectTo"));
+  if (ctx) {
+    throw redirect(redirectTo);
+  }
+  return { redirectTo };
+}
 
-    if (Object.keys(next).length === 0) {
-      pushToast({
-        type: "info",
-        title: "Demo Giriş Doğrulaması",
-        description: "Gerçek kimlik doğrulama Aşama 3'te bağlanacaktır. Panel tasarımını /panel yolundan inceleyebilirsiniz.",
+interface LoginActionResult {
+  formError?: string;
+  needsVerificationEmail?: string;
+  resent?: boolean;
+  fieldErrors?: Record<string, string>;
+}
+
+export async function action({ request }: ActionFunctionArgs): Promise<LoginActionResult | Response> {
+  if (!assertSameOrigin(request)) {
+    return { formError: "Güvenlik doğrulaması başarısız (Origin hatası)." };
+  }
+
+  const formData = await request.formData();
+  const intent = String(formData.get("intent") || "login");
+  const ip = getClientIp(request);
+
+  const rate = await getRateLimiter().consume(`login:${ip}`, 20, 60_000);
+  if (!rate.allowed) {
+    return { formError: `Çok fazla deneme yapıldı. ${rate.retryAfterSeconds} saniye sonra tekrar deneyin.` };
+  }
+
+  const turnstile = await getTurnstileVerifier().verify(
+    formData.get("cf-turnstile-response")?.toString(),
+    ip,
+  );
+  if (!turnstile.success) {
+    return { formError: "Bot doğrulaması başarısız oldu." };
+  }
+
+  const auth = getAuth(request);
+
+  if (intent === "resend-verification") {
+    const email = String(formData.get("email") || "").trim().toLowerCase();
+    if (!email) return { formError: "E-posta adresi gereklidir." };
+    try {
+      await auth.api.sendVerificationEmail({
+        body: { email, callbackURL: "/eposta-dogrula" },
+        headers: request.headers,
       });
+      return {
+        needsVerificationEmail: email,
+        resent: true,
+      };
+    } catch {
+      return {
+        needsVerificationEmail: email,
+        formError: "Doğrulama e-postası gönderilemedi.",
+      };
     }
-  };
+  }
+
+  const email = String(formData.get("email") || "").trim().toLowerCase();
+  const password = String(formData.get("password") || "");
+  const rememberMe = formData.get("rememberMe") === "on";
+  const redirectTo = sanitizeRedirectTarget(formData.get("redirectTo")?.toString() ?? null);
+
+  const fieldErrors: Record<string, string> = {};
+  if (!email.includes("@")) fieldErrors.email = "Geçerli bir e-posta adresi girin.";
+  if (password.length < 1) fieldErrors.password = "Lütfen şifrenizi girin.";
+  if (Object.keys(fieldErrors).length > 0) {
+    return { fieldErrors };
+  }
+
+  const res = await auth.api.signInEmail({
+    body: {
+      email,
+      password,
+      rememberMe,
+    },
+    headers: request.headers,
+    asResponse: true,
+  });
+
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { code?: string; message?: string };
+    const { db } = getLocalDatabase();
+
+    await recordAuditLog(db, {
+      action: "USER_LOGIN_FAILED",
+      targetType: "email",
+      targetId: email,
+      details: { status: res.status, code: payload.code ?? "UNKNOWN" },
+      request,
+    });
+
+    if (res.status === 403) {
+      const [u] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+      if (u?.accountStatus === "suspended") {
+        return { formError: "Hesabınız askıya alınmıştır. Lütfen destek ekibiyle iletişime geçin." };
+      }
+      if (u?.accountStatus === "deleted") {
+        return { formError: "Bu hesap kapatılmıştır." };
+      }
+      return {
+        formError: "Giriş yapabilmek için önce e-posta adresinizi doğrulamanız gerekmektedir.",
+        needsVerificationEmail: email,
+      };
+    }
+
+    return { formError: "E-posta adresi veya şifre hatalı." };
+  }
+
+  const { db } = getLocalDatabase();
+  const [u] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+  if (u) {
+    await recordAuditLog(db, {
+      actorUserId: u.id,
+      actorRole: u.role,
+      action: "USER_LOGIN_SUCCESS",
+      targetType: "user",
+      targetId: u.id,
+      request,
+    });
+  }
+
+  const headers = new Headers();
+  const setCookie = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+  for (const cookie of setCookie) {
+    // "Beni hatırla" işaretli değilse çerezi tarayıcı oturumuyla sınırla
+    const finalCookie = rememberMe
+      ? cookie
+      : cookie.replace(/;\s*Max-Age=\d+/gi, "").replace(/;\s*Expires=[^;]+/gi, "");
+    headers.append("Set-Cookie", finalCookie);
+  }
+  if (setCookie.length === 0) {
+    const fallback = res.headers.get("set-cookie");
+    if (fallback) headers.append("Set-Cookie", fallback);
+  }
+
+  return redirect(redirectTo, { headers });
+}
+
+export default function GirisPage() {
+  const { redirectTo } = useLoaderData<{ redirectTo: string }>();
+  const actionData = useActionData<LoginActionResult>();
+  const navigation = useNavigation();
+  const isSubmitting = navigation.state === "submitting";
+  const [rememberMe, setRememberMe] = useState(true);
 
   return (
     <PublicLayout>
       <section className="max-w-md mx-auto px-4 py-14 space-y-6">
         <div className="space-y-2 text-center">
-          <Badge variant="brand">Müşteri Girişi (Demo)</Badge>
-          <h1 className="text-2xl sm:text-3xl font-bold">Hesabınıza Giriş Yapın</h1>
+          <Badge variant="brand">Müşteri Girişi</Badge>
+          <h1 className="text-2xl sm:text-3xl font-extrabold">Hesabınıza Giriş Yapın</h1>
         </div>
 
-        <Alert variant="warning" title="Demo Giriş Ekranı">
-          Şu an gerçek oturum açma kapalıdır. Tasarımı incelemek için{" "}
-          <Link to="/panel" className="text-[var(--color-primary)] underline">
-            Müşteri Paneli (Demo)
-          </Link>{" "}
-          sayfasını açabilirsiniz.
-        </Alert>
+        {actionData?.resent && (
+          <Alert variant="success" title="Doğrulama E-postası Hazırlandı">
+            <strong>{actionData.needsVerificationEmail}</strong> için yeni doğrulama bağlantısı
+            hazırlandı.
+          </Alert>
+        )}
 
         <Card>
           <CardBody>
-            <form onSubmit={handleSubmit} noValidate className="space-y-4">
+            {actionData?.formError && (
+              <Alert variant="danger" title="Giriş Yapılamadı" className="mb-4">
+                {actionData.formError}
+              </Alert>
+            )}
+
+            {actionData?.needsVerificationEmail && !actionData.resent && (
+              <Form method="post" className="mb-4">
+                <input type="hidden" name="intent" value="resend-verification" />
+                <input type="hidden" name="email" value={actionData.needsVerificationEmail} />
+                <Button type="submit" variant="outline" size="sm" loading={isSubmitting}>
+                  Doğrulama E-postasını Tekrar Gönder
+                </Button>
+              </Form>
+            )}
+
+            <Form method="post" noValidate className="space-y-4">
+              <input type="hidden" name="intent" value="login" />
+              <input type="hidden" name="redirectTo" value={redirectTo} />
+
               <Input
                 id="login-email"
+                name="email"
                 type="email"
-                label="E-posta"
+                label="E-posta Adresi"
                 required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                error={errors.email}
+                autoComplete="email"
+                error={actionData?.fieldErrors?.email}
               />
+
               <Input
                 id="login-password"
+                name="password"
                 type="password"
                 label="Şifre"
                 required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                error={errors.password}
+                autoComplete="current-password"
+                error={actionData?.fieldErrors?.password}
               />
-              <Button type="submit" className="w-full">
-                Giriş Yap (Demo)
+
+              <div className="flex items-center justify-between gap-2">
+                <Checkbox
+                  id="login-remember"
+                  name="rememberMe"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  label="Beni hatırla"
+                />
+                <Link
+                  to="/sifremi-unuttum"
+                  className="text-xs text-[var(--color-primary)] hover:underline shrink-0"
+                >
+                  Şifremi Unuttum
+                </Link>
+              </div>
+
+              <Button type="submit" className="w-full" loading={isSubmitting}>
+                Giriş Yap
               </Button>
-            </form>
+            </Form>
+
             <p className="text-xs text-center text-[var(--color-text-muted)] mt-4">
               Hesabınız yok mu?{" "}
               <Link to="/kayit" className="text-[var(--color-primary)] font-medium hover:underline">

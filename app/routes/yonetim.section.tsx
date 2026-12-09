@@ -1,4 +1,5 @@
-import { useLocation } from "react-router";
+import { desc, eq } from "drizzle-orm";
+import { useLoaderData, useLocation, type LoaderFunctionArgs } from "react-router";
 import { ADMIN_MENU_ITEMS } from "~/components/layout";
 import {
   Alert,
@@ -12,9 +13,7 @@ import {
 } from "~/components/ui";
 import {
   MOCK_APPOINTMENTS,
-  MOCK_AUDIT_LOGS,
   MOCK_CUSTOMER_ORDERS,
-  MOCK_CUSTOMER_PROFILE,
   MOCK_CUSTOMER_PROJECTS,
   MOCK_PACKAGES,
   MOCK_SUPPORT_TICKETS,
@@ -22,6 +21,38 @@ import {
 } from "~/data/mock/pokData";
 import { formatCurrencyTry, formatDateTimeIstanbul } from "~/lib/format";
 import { buildPageMeta } from "~/lib/seo";
+import { requireAdminContext } from "~/server/auth/session";
+import { getLocalDatabase } from "~/server/db/client";
+import { auditLogs, customers, users } from "~/server/db/schema";
+
+export async function loader({ request }: LoaderFunctionArgs) {
+  await requireAdminContext(request);
+  const { db } = getLocalDatabase();
+
+  const realCustomers = await db
+    .select({
+      userId: users.id,
+      name: users.name,
+      email: users.email,
+      role: users.role,
+      accountStatus: users.accountStatus,
+      emailVerified: users.emailVerified,
+      customerCode: customers.customerCode,
+      createdAt: users.createdAt,
+    })
+    .from(users)
+    .leftJoin(customers, eq(customers.userId, users.id))
+    .orderBy(desc(users.createdAt))
+    .limit(50);
+
+  const realAuditLogs = await db
+    .select()
+    .from(auditLogs)
+    .orderBy(desc(auditLogs.createdAt))
+    .limit(50);
+
+  return { realCustomers, realAuditLogs };
+}
 
 export function meta({ location }: { location: { pathname: string } }) {
   return buildPageMeta({
@@ -34,25 +65,45 @@ export function meta({ location }: { location: { pathname: string } }) {
 
 export default function YonetimSectionPage() {
   const { pathname } = useLocation();
+  const { realCustomers, realAuditLogs } = useLoaderData<typeof loader>();
   const activeMenu = ADMIN_MENU_ITEMS.find((item) => item.to === pathname);
   const title = activeMenu?.label ?? "Yönetim Modülü";
 
   return (
     <div className="space-y-6">
-      <DemoBanner area={`Yönetim · ${title}`} />
+      {pathname !== "/yonetim/musteriler" && pathname !== "/yonetim/guvenlik-kayitlari" && (
+        <DemoBanner area={`Yönetim · ${title}`} />
+      )}
 
       {pathname === "/yonetim/musteriler" && (
         <Card>
-          <CardHeader title="Müşteriler (Demo)" />
+          <CardHeader title="Kayıtlı Müşteriler ve Müşteri Numaraları" />
           <CardBody>
             <Table
-              rowKey={(r) => r.customerCode}
-              data={[MOCK_CUSTOMER_PROFILE]}
+              rowKey={(r) => r.userId}
+              data={realCustomers}
               columns={[
-                { key: "code", header: "Müşteri No", render: (r) => <span className="font-mono">{r.customerCode}</span> },
-                { key: "name", header: "Ad Soyad", render: (r) => r.fullName },
+                {
+                  key: "code",
+                  header: "Müşteri No",
+                  render: (r) => (
+                    <span className="font-mono text-[var(--color-primary)]">
+                      {r.customerCode ?? "Doğrulama Bekleniyor"}
+                    </span>
+                  ),
+                },
+                { key: "name", header: "Ad Soyad", render: (r) => r.name },
                 { key: "email", header: "E-posta", render: (r) => r.email },
-                { key: "min", header: "Kalan Süre", render: (r) => `${r.remainingMinutes} / ${r.totalMinutes} dk` },
+                { key: "role", header: "Rol", render: (r) => <Badge variant="neutral">{r.role}</Badge> },
+                {
+                  key: "status",
+                  header: "Hesap Durumu",
+                  render: (r) => (
+                    <Badge variant={r.accountStatus === "active" ? "success" : "warning"}>
+                      {r.accountStatus}
+                    </Badge>
+                  ),
+                },
               ]}
             />
           </CardBody>
@@ -169,16 +220,20 @@ export default function YonetimSectionPage() {
 
       {pathname === "/yonetim/guvenlik-kayitlari" && (
         <Card>
-          <CardHeader title="Güvenlik ve İşlem Kayıtları (Demo)" />
+          <CardHeader title="Güvenlik ve İşlem Kayıtları" />
           <CardBody>
             <Table
               rowKey={(r) => r.id}
-              data={MOCK_AUDIT_LOGS}
+              data={realAuditLogs}
               columns={[
-                { key: "actor", header: "Aktör", render: (r) => r.actor },
+                { key: "actor", header: "Aktör", render: (r) => r.actorUserId ?? "system" },
                 { key: "act", header: "Aksiyon", render: (r) => <span className="font-mono">{r.action}</span> },
-                { key: "sum", header: "Özet", render: (r) => r.summary },
-                { key: "dt", header: "Zaman (TSİ)", render: (r) => formatDateTimeIstanbul(r.createdAtUtc) },
+                { key: "tgt", header: "Hedef", render: (r) => `${r.targetType}:${r.targetId}` },
+                {
+                  key: "dt",
+                  header: "Zaman (TSİ)",
+                  render: (r) => formatDateTimeIstanbul(new Date(r.createdAt).toISOString()),
+                },
               ]}
             />
           </CardBody>
