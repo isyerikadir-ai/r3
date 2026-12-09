@@ -557,6 +557,15 @@ export const revisions = sqliteTable(
   (table) => [uniqueIndex("uq_revisions_proj_no").on(table.projectId, table.revisionNo)],
 );
 
+export type TicketStatus =
+  | "open"
+  | "new"
+  | "in_progress"
+  | "waiting_customer"
+  | "waiting_support"
+  | "resolved"
+  | "closed";
+
 export const supportTickets = sqliteTable(
   "support_tickets",
   {
@@ -565,12 +574,17 @@ export const supportTickets = sqliteTable(
     customerId: text("customer_id")
       .notNull()
       .references(() => customers.id, { onDelete: "restrict" }),
+    assignedToUserId: text("assigned_to_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
     source: text("source").notNull().default("panel"),
+    whatsappContactRef: text("whatsapp_contact_ref"),
+    operatorNotes: text("operator_notes"),
     category: text("category").notNull(),
     subject: text("subject").notNull(),
     description: text("description").notNull(),
     priority: text("priority").notNull().default("normal"),
-    status: text("status").notNull().default("new"),
+    status: text("status").$type<TicketStatus>().notNull().default("new"),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
@@ -580,6 +594,51 @@ export const supportTickets = sqliteTable(
     closedAt: integer("closed_at", { mode: "timestamp_ms" }),
   },
   (table) => [index("idx_tickets_customer_status").on(table.customerId, table.status)],
+);
+
+export type PublicInquiryStatus = "open" | "in_progress" | "waiting_guest" | "resolved" | "closed";
+
+/**
+ * Ücretsiz ve giriş gerektirmeyen ziyaretçi destek/iletişim talepleri.
+ * Doğrulanmış müşteri taleplerinden (support_tickets) tamamen ayrıdır.
+ */
+export const publicInquiries = sqliteTable(
+  "public_inquiries",
+  {
+    id: text("id").primaryKey(),
+    inquiryCode: text("inquiry_code").notNull().unique(),
+    accessTokenHash: text("access_token_hash").notNull().unique(),
+    fullName: text("full_name").notNull(),
+    email: text("email").notNull(),
+    subject: text("subject").notNull(),
+    category: text("category").notNull(),
+    message: text("message").notNull(),
+    source: text("source").notNull().default("public_form"),
+    whatsappContactRef: text("whatsapp_contact_ref"),
+    status: text("status").$type<PublicInquiryStatus>().notNull().default("open"),
+    assignedToUserId: text("assigned_to_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    staffReply: text("staff_reply"),
+    internalNote: text("internal_note"),
+    matchedCustomerId: text("matched_customer_id").references(() => customers.id, {
+      onDelete: "set null",
+    }),
+    linkedTicketId: text("linked_ticket_id").references(() => supportTickets.id, {
+      onDelete: "set null",
+    }),
+    ipHash: text("ip_hash"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [
+    index("idx_public_inquiries_status").on(table.status, table.createdAt),
+    index("idx_public_inquiries_email").on(table.email),
+  ],
 );
 
 export const ticketMessages = sqliteTable(
@@ -635,6 +694,10 @@ export const supportEntitlements = sqliteTable(
     usedMinutes: integer("used_minutes").notNull().default(0),
     validFromUtc: integer("valid_from_utc", { mode: "timestamp_ms" }).notNull(),
     validUntilUtc: integer("valid_until_utc", { mode: "timestamp_ms" }),
+    grantedReason: text("granted_reason"),
+    grantedByUserId: text("granted_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
     status: text("status").notNull().default("active"),
   },
   (table) => [index("idx_entitlements_customer").on(table.customerId, table.status)],
@@ -667,19 +730,36 @@ export const blockedSlots = sqliteTable(
   (table) => [index("idx_blocked_slots_range").on(table.startUtc, table.endUtc)],
 );
 
+export type AppointmentStatus =
+  | "confirmed"
+  | "pending"
+  | "in_progress"
+  | "completed"
+  | "cancelled_by_customer"
+  | "cancelled_by_admin"
+  | "no_show";
+
 export const appointments = sqliteTable(
   "appointments",
   {
     id: text("id").primaryKey(),
+    appointmentCode: text("appointment_code").unique(),
     customerId: text("customer_id")
       .notNull()
       .references(() => customers.id, { onDelete: "restrict" }),
     ticketId: text("ticket_id").references(() => supportTickets.id, { onDelete: "set null" }),
+    assignedToUserId: text("assigned_to_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
     startUtc: integer("start_utc", { mode: "timestamp_ms" }).notNull(),
     endUtc: integer("end_utc", { mode: "timestamp_ms" }).notNull(),
     durationMin: integer("duration_min").notNull().default(30),
-    status: text("status").notNull().default("confirmed"),
+    status: text("status").$type<AppointmentStatus>().notNull().default("confirmed"),
     anydeskConsent: integer("anydesk_consent", { mode: "boolean" }).notNull().default(false),
+    cancellationReason: text("cancellation_reason"),
+    cancelledByUserId: text("cancelled_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
     notes: text("notes"),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
@@ -691,6 +771,20 @@ export const appointments = sqliteTable(
   (table) => [index("idx_appointments_customer_start").on(table.customerId, table.startUtc)],
 );
 
+/**
+ * Veritabanı seviyesinde eşzamanlı randevu çakışmalarını (30 dk ve 60 dk dahil) önleyen
+ * atomik slot kilidi tablosu. İptal edilen randevunun kilitleri silinir.
+ */
+export const appointmentSlotLocks = sqliteTable("appointment_slot_locks", {
+  slotStartUtc: integer("slot_start_utc", { mode: "timestamp_ms" }).primaryKey(),
+  appointmentId: text("appointment_id")
+    .notNull()
+    .references(() => appointments.id, { onDelete: "cascade" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" })
+    .notNull()
+    .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+});
+
 export const supportSessions = sqliteTable(
   "support_sessions",
   {
@@ -698,14 +792,21 @@ export const supportSessions = sqliteTable(
     ticketId: text("ticket_id")
       .notNull()
       .references(() => supportTickets.id, { onDelete: "cascade" }),
+    appointmentId: text("appointment_id").references(() => appointments.id, {
+      onDelete: "set null",
+    }),
     customerId: text("customer_id")
       .notNull()
       .references(() => customers.id, { onDelete: "restrict" }),
     agentUserId: text("agent_user_id").references(() => users.id, { onDelete: "set null" }),
     channel: text("channel").notNull().default("anydesk"),
     startedAtUtc: integer("started_at_utc", { mode: "timestamp_ms" }).notNull(),
+    pausedAtUtc: integer("paused_at_utc", { mode: "timestamp_ms" }),
+    pausedTotalSec: integer("paused_total_sec").notNull().default(0),
     endedAtUtc: integer("ended_at_utc", { mode: "timestamp_ms" }),
     activeMinutes: integer("active_minutes").notNull().default(0),
+    billedMinutes: integer("billed_minutes").notNull().default(0),
+    billingSettled: integer("billing_settled", { mode: "boolean" }).notNull().default(false),
     problemSummary: text("problem_summary"),
     resolutionSummary: text("resolution_summary"),
     status: text("status").notNull().default("active"),
@@ -724,6 +825,7 @@ export const supportUsage = sqliteTable(
       .notNull()
       .references(() => customers.id, { onDelete: "restrict" }),
     sessionId: text("session_id").references(() => supportSessions.id, { onDelete: "set null" }),
+    idempotencyKey: text("idempotency_key").unique(),
     deltaMinutes: integer("delta_minutes").notNull(),
     reasonType: text("reason_type").notNull(),
     note: text("note"),

@@ -9,12 +9,46 @@ export type AppDatabase = BaseSQLiteDatabase<"sync" | "async", unknown, typeof s
 
 export type TokenConsumeStatus = "valid" | "already_used" | "expired" | "not_found";
 
+export interface BookAppointmentAtomicInput {
+  customerId: string;
+  ticketId?: string | null;
+  startUtcMs: number;
+  durationMin: number;
+  anydeskConsent: boolean;
+  notes?: string | null;
+}
+
+export type BookAppointmentAtomicResult =
+  | { ok: true; appointmentId: string; appointmentCode: string }
+  | {
+      ok: false;
+      reason: "slot_conflict" | "slot_blocked" | "past_slot" | "outside_hours" | "rule_unconfigured";
+      message: string;
+    };
+
+export interface DeductSupportMinutesInput {
+  customerId: string;
+  sessionId?: string | null;
+  minutesToDeduct: number;
+  idempotencyKey: string;
+  reasonType: string;
+  note: string;
+  actorUserId?: string | null;
+}
+
+export type DeductSupportMinutesResult =
+  | { ok: true; deducted: number; duplicate: boolean }
+  | { ok: false; reason: "insufficient_balance" | "invalid_minutes"; message: string };
+
 export interface IDatabaseAdapter {
   readonly db: AppDatabase;
   readonly driver: "local-sqlite" | "cloudflare-d1";
   readonly location: string;
   assignCustomerCode(userId: string): Promise<string>;
   assignNextOrderCode(): Promise<string>;
+  assignNextSequenceCode(key: "ticket" | "inquiry" | "appointment", prefix: string): Promise<string>;
+  bookAppointmentAtomic(input: BookAppointmentAtomicInput): Promise<BookAppointmentAtomicResult>;
+  deductSupportMinutesAtomic(input: DeductSupportMinutesInput): Promise<DeductSupportMinutesResult>;
   storeEmailVerificationTokenHash(
     rawToken: string,
     userId: string,

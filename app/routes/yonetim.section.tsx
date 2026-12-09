@@ -6,35 +6,15 @@ import { requireManagementContext } from "~/server/auth/session";
 
 const STAGE_MAPPING: Record<string, { stage: string; description: string }> = {
   "/yonetim/briefler": {
-    stage: "Aşama 6 (Proje Brief Akışı)",
+    stage: "Sonraki Adım (Proje Brief Akışı)",
     description: "Müşteri brief formları ve onay akışı ilgili modül veritabanı tablolarına (project_briefs) bağlı olarak açılacaktır.",
   },
   "/yonetim/revizyonlar": {
-    stage: "Aşama 6 (Revizyon Yönetimi)",
-    description: "Revizyon kota takibi veritabanı tablosu (revisions) hazırlanmıştır; müşteri proje etkileşimi ile açılacaktır.",
-  },
-  "/yonetim/destek-talepleri": {
-    stage: "Aşama 6 (Destek Sistemi)",
-    description: "Destek talepleri tablosu (support_tickets) hazırdır; bilet yaşam döngüsü Aşama 6'da bağlanacaktır.",
-  },
-  "/yonetim/whatsapp-talepleri": {
-    stage: "Aşama 6 (WhatsApp Business)",
-    description: "WhatsApp Business mesaj eşleştirme ve webhook entegrasyonu Aşama 6'da geliştirilecektir.",
-  },
-  "/yonetim/randevular": {
-    stage: "Aşama 6 (Randevu Takvimi)",
-    description: "Çakışmasız randevu rezervasyonu ve Europe/Istanbul takvimi Aşama 6'da etkinleştirilecektir.",
-  },
-  "/yonetim/calisma-saatleri": {
-    stage: "Aşama 6 (Müsaitlik Kuralları)",
-    description: "Temel çalışma saatleri ve tatil notunu Sistem Ayarları üzerinden düzenleyebilirsiniz; kural tabanlı takvim Aşama 6'da açılacaktır.",
-  },
-  "/yonetim/destek-dakikalari": {
-    stage: "Aşama 6 (120 Dakika Sistemi)",
-    description: "AnyDesk seans bazlı 120 dakika kullanım ve ek dakika kayıtları Aşama 6'da bağlanacaktır.",
+    stage: "Sonraki Adım (Revizyon Yönetimi)",
+    description: "Revizyon kota takibi veritabanı tablosu (revisions) hazırlanmıştır.",
   },
   "/yonetim/ek-hizmetler": {
-    stage: "Aşama 4–5 (Paket Yönetimi)",
+    stage: "Paket Yönetimi (/yonetim/destek-paketleri)",
     description: "Ek hizmet tanımlarını Hizmet & Paket Yönetimi (/yonetim/destek-paketleri) ekranından oluşturabilirsiniz.",
   },
   "/yonetim/abonelikler": {

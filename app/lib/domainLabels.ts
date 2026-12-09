@@ -1,4 +1,64 @@
-import type { PokOrderMatchStatus, PokOrderStatus, ProjectStatus } from "~/server/db/schema";
+import type {
+  AppointmentStatus,
+  PokOrderMatchStatus,
+  PokOrderStatus,
+  ProjectStatus,
+  PublicInquiryStatus,
+  TicketStatus,
+} from "~/server/db/schema";
+
+export const TICKET_STATUS_LABELS: Record<TicketStatus, string> = {
+  open: "Açık",
+  new: "Yeni",
+  in_progress: "İşlemde",
+  waiting_customer: "Müşteri Yanıtı Bekleniyor",
+  waiting_support: "Destek Yanıtı Bekleniyor",
+  resolved: "Çözüldü",
+  closed: "Kapatıldı",
+};
+
+export const PUBLIC_INQUIRY_STATUS_LABELS: Record<PublicInquiryStatus, string> = {
+  open: "Alındı (Açık)",
+  in_progress: "İnceleniyor",
+  waiting_guest: "Ziyaretçi Yanıtı Bekleniyor",
+  resolved: "Yanıtlandı / Çözüldü",
+  closed: "Kapatıldı",
+};
+
+export const TICKET_CATEGORY_LABELS: Record<string, string> = {
+  web_design: "Web Sitesi Tasarımı",
+  setup_dns_email: "Kurulum, DNS ve E-posta (IMAP/POP3/SMTP)",
+  technical_support: "Uzaktan Teknik Destek (AnyDesk)",
+  windows_macos_linux: "Windows / macOS / Linux Yazılım Sorunu",
+  general_inquiry: "Genel Bilgi / Ön Soru",
+};
+
+export const TICKET_PRIORITY_LABELS: Record<string, string> = {
+  low: "Düşük",
+  normal: "Normal",
+  high: "Yüksek",
+  urgent: "Acil",
+};
+
+export const APPOINTMENT_STATUS_LABELS: Record<AppointmentStatus, string> = {
+  confirmed: "Onaylandı",
+  pending: "Beklemede",
+  in_progress: "Görüşme Devam Ediyor",
+  completed: "Tamamlandı",
+  cancelled_by_customer: "Müşteri Tarafından İptal",
+  cancelled_by_admin: "Yönetici Tarafından İptal",
+  no_show: "Katılım Sağlanmadı",
+};
+
+export const TURKISH_WEEKDAYS: Record<number, string> = {
+  1: "Pazartesi",
+  2: "Salı",
+  3: "Çarşamba",
+  4: "Perşembe",
+  5: "Cuma",
+  6: "Cumartesi",
+  0: "Pazar",
+};
 
 export const PROJECT_STATUS_LABELS: Record<ProjectStatus, string> = {
   brief_pending: "Brief Bekleniyor",

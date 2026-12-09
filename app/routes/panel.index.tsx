@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { Link, useLoaderData, useOutletContext, type LoaderFunctionArgs } from "react-router";
 import { Calendar, Clock, CreditCard, Globe, Headphones, Shield, User } from "lucide-react";
 import { Alert, Badge, Card, CardBody, CardHeader } from "~/components/ui";
@@ -7,35 +7,42 @@ import { formatCurrencyTry, formatDateTimeIstanbul } from "~/lib/format";
 import { buildPageMeta } from "~/lib/seo";
 import { requireCustomerContext, type AuthenticatedContext } from "~/server/auth/session";
 import { getLocalDatabase } from "~/server/db/client";
-import { projects, supportEntitlements } from "~/server/db/schema";
+import { projects } from "~/server/db/schema";
+import { listCustomerAppointments } from "~/server/repositories/appointmentRepository";
 import { getCustomerOrders } from "~/server/repositories/orderRepository";
+import { getCustomerSupportBalance } from "~/server/repositories/supportMinutesRepository";
+import { listCustomerTickets } from "~/server/repositories/supportRepository";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const ctx = await requireCustomerContext(request);
   const { db } = getLocalDatabase();
-  const [custOrders, custEntitlements, custProjects] = await Promise.all([
+  const [custOrders, balance, custProjects, custTickets, custAppointments] = await Promise.all([
     getCustomerOrders(db, ctx.customer!.id),
-    db
-      .select()
-      .from(supportEntitlements)
-      .where(
-        and(
-          eq(supportEntitlements.customerId, ctx.customer!.id),
-          eq(supportEntitlements.status, "active"),
-        ),
-      ),
+    getCustomerSupportBalance(db, ctx.customer!.id),
     db.select().from(projects).where(eq(projects.customerId, ctx.customer!.id)),
+    listCustomerTickets(db, ctx.customer!.id),
+    listCustomerAppointments(db, ctx.customer!.id),
   ]);
 
-  const totalMinutes = custEntitlements.reduce((s, e) => s + e.totalMinutes, 0);
-  const usedMinutes = custEntitlements.reduce((s, e) => s + e.usedMinutes, 0);
+  const openTicketCount = custTickets.filter(
+    (t) => t.status !== "resolved" && t.status !== "closed",
+  ).length;
+  const nowMs = Date.now();
+  const upcomingAppointmentsCount = custAppointments.filter(
+    (a) =>
+      (a.status === "confirmed" || a.status === "pending") &&
+      new Date(a.startUtc).getTime() > nowMs,
+  ).length;
 
   return {
     orderCount: custOrders.length,
     latestOrder: custOrders[0] ?? null,
-    remainingMinutes: Math.max(0, totalMinutes - usedMinutes),
-    totalMinutes,
+    remainingMinutes: balance.remainingMinutes,
+    totalMinutes: balance.totalMinutes,
+    usedMinutes: balance.usedMinutes,
     projectCount: custProjects.length,
+    openTicketCount,
+    upcomingAppointmentsCount,
   };
 }
 
@@ -109,9 +116,11 @@ export default function PanelOverviewPage() {
         </Card>
       </div>
 
-      <Alert variant="info" title="Üyelik ve Shopier Sipariş Sistemi Aktif">
-        Sipariş oluşturma, Shopier ödeme doğrulama, destek hakkı tanımlama ve proje takibi veritabanı
-        üzerinden çalışmaktadır. Destek talep ve randevu modülleri Aşama 6&apos;da açılacaktır.
+      <Alert variant="info" title="Üyelik, Sipariş, Destek, Randevu ve 120 Dk Sistem Aktif">
+        Açık Destek Talepleri: <strong>{summary.openTicketCount}</strong> · Yaklaşan Randevular:{" "}
+        <strong>{summary.upcomingAppointmentsCount}</strong> · Kalan Destek Hakkı:{" "}
+        <strong>{summary.remainingMinutes} dk</strong> (Toplam {summary.totalMinutes} dk /
+        Kullanılan {summary.usedMinutes} dk).
       </Alert>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -170,10 +179,23 @@ export default function PanelOverviewPage() {
             </Link>
             <Link
               to="/panel/destek"
-              className="flex items-center gap-2.5 p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] text-[var(--color-text-muted)]"
+              className="flex items-center justify-between gap-2.5 p-3 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-primary)] bg-[var(--color-surface-elevated)]"
             >
-              <Headphones className="w-4 h-4" />
-              <span>Destek &amp; Randevular (Aşama 6&apos;da açılacak)</span>
+              <span className="flex items-center gap-2.5">
+                <Headphones className="w-4 h-4 text-[var(--color-primary)]" />
+                <span>Destek Taleplerim &amp; Yeni Talep ({summary.openTicketCount} Açık)</span>
+              </span>
+              <Badge variant="brand">AnyDesk / Panel</Badge>
+            </Link>
+            <Link
+              to="/panel/randevular"
+              className="flex items-center justify-between gap-2.5 p-3 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-primary)] bg-[var(--color-surface-elevated)]"
+            >
+              <span className="flex items-center gap-2.5">
+                <Calendar className="w-4 h-4 text-[var(--color-primary)]" />
+                <span>Randevularım &amp; Takvim ({summary.upcomingAppointmentsCount} Yaklaşan)</span>
+              </span>
+              <Badge variant="neutral">Europe/Istanbul</Badge>
             </Link>
             <Link
               to="/panel/projeler"

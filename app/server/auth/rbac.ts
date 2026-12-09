@@ -9,6 +9,7 @@ export type AppPermission =
   | "manage_package_prices"
   | "manage_projects"
   | "manage_orders"
+  | "manage_support_minutes"
   | "change_roles"
   | "manage_settings"
   | "view_audit_logs_limited"
@@ -31,6 +32,7 @@ const ROLE_PERMISSION_MATRIX: Record<AppRoleCode, ReadonlySet<AppPermission>> = 
     "manage_package_prices",
     "manage_projects",
     "manage_orders",
+    "manage_support_minutes",
     "change_roles",
     "manage_settings",
     "view_audit_logs_limited",

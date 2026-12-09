@@ -22,6 +22,13 @@
       "when": 1796813670279,
       "tag": "0002_cool_jane_foster",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796814497189,
+      "tag": "0003_secret_sandman",
+      "breakpoints": true
     }
   ]
 }

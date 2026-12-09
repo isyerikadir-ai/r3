@@ -3,6 +3,10 @@ import type { AppDatabase } from "~/server/db/ports";
 import { systemSettings, type AppRoleCode } from "~/server/db/schema";
 import { recordAuditLog } from "~/server/services/security";
 
+export type MinuteRolloverPolicy = "undecided" | "no_rollover" | "rollover_limited";
+export type NoShowDeductionPolicy = "undecided" | "no_deduction" | "deduct_slot";
+export type WhatsappDeductionPolicy = "undecided" | "no_deduction" | "technical_work_only";
+
 export interface SystemSettingsState {
   siteName: string;
   siteDescription: string;
@@ -11,7 +15,12 @@ export interface SystemSettingsState {
   workingHoursNote: string;
   officialHolidaysNote: string;
   baseSupportMinutes: number;
-  appointmentDurationMin: 30 | 60;
+  appointmentDurationMin: 30 | 60 | null;
+  minuteRolloverPolicy: MinuteRolloverPolicy;
+  noShowDeductionPolicy: NoShowDeductionPolicy;
+  whatsappDeductionPolicy: WhatsappDeductionPolicy;
+  extraSupportPricingNote: string;
+  sessionAutoDeductOnComplete: boolean;
   defaultCurrency: string;
   packagesVisible: boolean;
   maintenanceMode: boolean;
@@ -25,7 +34,12 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettingsState = {
   workingHoursNote: "",
   officialHolidaysNote: "",
   baseSupportMinutes: 120,
-  appointmentDurationMin: 30,
+  appointmentDurationMin: null,
+  minuteRolloverPolicy: "undecided",
+  noShowDeductionPolicy: "undecided",
+  whatsappDeductionPolicy: "undecided",
+  extraSupportPricingNote: "",
+  sessionAutoDeductOnComplete: false,
   defaultCurrency: "TRY",
   packagesVisible: true,
   maintenanceMode: false,
@@ -38,10 +52,35 @@ const ALLOWED_KEYS = new Set<keyof SystemSettingsState>(
 const PUBLIC_KEYS = new Set<keyof SystemSettingsState>([
   "siteName",
   "siteDescription",
+  "whatsappBusinessNumber",
   "packagesVisible",
   "maintenanceMode",
   "defaultCurrency",
 ]);
+
+/**
+ * Yönetici ayarlarında gerçek bir telefon numarası tanımlıysa resmî `https://wa.me/<rakamlar>` bağlantısı üretir.
+ * Tanımlı değilse null döner; asla sahte numara üretmez.
+ */
+export function buildOfficialWhatsappUrl(
+  rawPhone: string | null | undefined,
+  prefillMessage?: string,
+): string | null {
+  const cleaned = (rawPhone ?? "").trim();
+  if (!cleaned) return null;
+  let digits = cleaned.replace(/\D/g, "");
+  if (digits.startsWith("00")) {
+    digits = digits.slice(2);
+  } else if (digits.startsWith("0") && digits.length === 11) {
+    digits = `9${digits}`;
+  }
+  if (digits.length < 10 || digits.length > 15) return null;
+  const base = `https://wa.me/${digits}`;
+  if (prefillMessage?.trim()) {
+    return `${base}?text=${encodeURIComponent(prefillMessage.trim())}`;
+  }
+  return base;
+}
 
 export async function getSystemSettings(db: AppDatabase): Promise<SystemSettingsState> {
   const rows = await db.select().from(systemSettings);

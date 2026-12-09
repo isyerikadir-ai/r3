@@ -2,9 +2,9 @@
 
 Bu depo, **POK.COM.TR** platformunun teknik şartnamelerini, mimari karar kayıtlarını (ADR) ve React Router v8 + TypeScript + Tailwind CSS v4 tabanlı yerel uygulamasını içerir.
 
-## Mevcut Durum: Aşama 5 (Shopier Entegrasyonu ve Gerçek Sipariş Akışı)
+## Mevcut Durum: Aşama 6 (Destek Talepleri, WhatsApp Business Manuel Akışı, Randevu Takvimi ve 120 Dk Sistem)
 
-> **Not:** Cloudflare (Workers, D1, R2, Email Sending, Turnstile, DNS) ve WhatsApp/Randevu/AnyDesk sayaç modülleri plan doğrultusunda Aşama 6–7'de bağlanacaktır. Aşama 5 ile birlikte **35 tablolu şema (`drizzle/0002_cool_jane_foster.sql`), sunucu fiyat hesaplamalı sipariş akışı (`orders`, `order_items`), `Shopier-Signature` HMAC-SHA256 webhook doğrulaması (`shopier_webhook_events`), Shopier REST API teyidi ve belirsiz siparişler için yönetici inceleme kuyruğu** eklenmiştir. Resmî Shopier entegrasyon sınırları için [SHOPIER_INTEGRATION_DECISION.md](docs/integrations/SHOPIER_INTEGRATION_DECISION.md) dosyasına bakın.
+> **Not:** Cloudflare (Workers, D1, R2, Email Sending, Turnstile, DNS) ve canlı Shopier hesap doğrulaması Aşama 7'ye planlanmıştır; WhatsApp için ücretli/otomatik Meta Cloud API yerine manuel operatör akışı ve isteğe bağlı `wa.me` bağlantısı kullanılmaktadır. Aşama 6 ile birlikte **37 tablolu şema (`drizzle/0003_secret_sandman.sql`), ücretsiz ve giriş gerektirmeyen misafir destek formu (`/iletisim`, `/destek-takip`), müşteri/personel destek talepleri ve gizli dahili notlar, Europe/Istanbul çalışma saatleri + atomik `appointment_slot_locks` çakışma engeli, ve sunucu saatli idempotent 120 dakika AnyDesk destek sayacı** aktif edilmiştir.
 
 ## Yerel Geliştirme ve Doğrulama Komutları
 
@@ -39,7 +39,7 @@ npm run build
 
 - `app/styles/tokens.css` & `app/app.css` — Siyah-sarı (`#0B0B0B`, `#171717`, `#222222`, `#FFD400`) tasarım tokenları
 - `app/server/db/` & `drizzle/` — `IDatabaseAdapter` portu, izole yerel adaptör (`app/server/db/adapters/localSqlite.ts`), 32 tablolu D1 uyumlu Drizzle şeması ve eklemeli SQL migration dosyaları (`0000_...`, `0001_...`)
-- `app/server/repositories/` — Müşteri, paket/fiyat snapshot, sipariş/Shopier doğrulama, web tasarım projesi, sistem ayarları ve dashboard/audit repository katmanı
+- `app/server/repositories/` — Müşteri, paket/fiyat snapshot, sipariş/Shopier doğrulama, web tasarım projesi, destek talepleri/misafir talepleri, randevu takvimi, 120 dk destek sayacı, sistem ayarları ve dashboard/audit repository katmanı
 - `app/server/auth/` & `app/server/services/` — Better Auth yapılandırması, tekil RBAC otoritesi (`rbac.ts`), kontrollü admin bootstrap (`adminSeed.ts`), `EmailService`, atomik `M-100001` üretici ve güvenlik yardımcıları
 - `app/components/ui/` — Ortak tasarım sistemi bileşenleri
 - `app/components/layout/` — `Header`, `Navigation`, `Footer`, `PublicLayout`, `ResponsiveSidebar`, `DashboardLayout`

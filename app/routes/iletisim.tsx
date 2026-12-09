@@ -1,126 +1,208 @@
-import { useState, type FormEvent } from "react";
-import { Link } from "react-router";
+import {
+  Form,
+  Link,
+  useActionData,
+  useLoaderData,
+  useNavigation,
+  type ActionFunctionArgs,
+} from "react-router";
 import { Headphones, Info, MessageSquare } from "lucide-react";
 import { PublicLayout } from "~/components/layout";
-import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  CardBody,
-  Input,
-  Select,
-  Textarea,
-  useToast,
-} from "~/components/ui";
-import { SITE_CONFIG } from "~/data/siteConfig";
+import { Alert, Badge, Button, Card, CardBody, Input, Select, Textarea } from "~/components/ui";
+import { TICKET_CATEGORY_LABELS } from "~/lib/domainLabels";
 import { buildPageMeta } from "~/lib/seo";
+import { getLocalDatabase } from "~/server/db/client";
+import { buildOfficialWhatsappUrl, getSystemSettings } from "~/server/repositories/settingsRepository";
+import { createPublicInquiry } from "~/server/repositories/supportRepository";
+import {
+  assertSameOrigin,
+  getClientIp,
+} from "~/server/services/security";
+import { getRateLimiter, getTurnstileVerifier } from "~/server/services/securityPorts";
 
 export function meta() {
   return buildPageMeta({
-    title: "İletişim",
+    title: "İletişim ve Ücretsiz Ön Destek",
     description:
-      "POK.COM.TR iletişim formu, WhatsApp Business yapılandırma kanalı ve müşteri destek sistemi bağlantısı.",
+      "POK.COM.TR ücretsiz ve giriş gerektirmeyen destek formu, isteğe bağlı WhatsApp Business kanalı ve müşteri destek sistemi.",
     path: "/iletisim",
   });
 }
 
-export default function IletisimPage() {
-  const { pushToast } = useToast();
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [topic, setTopic] = useState("web_design");
-  const [message, setMessage] = useState("");
-  const [errors, setErrors] = useState<Record<string, string>>({});
-
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    const nextErrors: Record<string, string> = {};
-    if (name.trim().length < 2) nextErrors.name = "Lütfen adınızı ve soyadınızı girin.";
-    if (!email.includes("@")) nextErrors.email = "Geçerli bir e-posta adresi girin.";
-    if (message.trim().length < 10) nextErrors.message = "Mesajınız en az 10 karakter olmalıdır.";
-    setErrors(nextErrors);
-
-    if (Object.keys(nextErrors).length === 0) {
-      pushToast({
-        type: "info",
-        title: "Form Alanları Doğrulandı (Ön İzleme)",
-        description: "Gerçek e-posta gönderimi backend entegrasyonu tamamlandığında aktif edilecektir.",
-      });
-      setMessage("");
-    }
+export async function loader() {
+  const { db } = getLocalDatabase();
+  const settings = await getSystemSettings(db);
+  const whatsappUrl = buildOfficialWhatsappUrl(
+    settings.whatsappBusinessNumber,
+    "Merhaba, POK.COM.TR destek/hizmetler hakkında bilgi almak istiyorum.",
+  );
+  return {
+    whatsappUrl,
+    contactEmail: settings.contactEmail || null,
   };
+}
+
+export async function action({ request }: ActionFunctionArgs) {
+  if (!assertSameOrigin(request)) {
+    return { error: "Güvenlik doğrulaması başarısız (Origin hatası)." };
+  }
+
+  const formData = await request.formData();
+  const ip = getClientIp(request);
+
+  const rate = await getRateLimiter().consume(`public-inquiry:${ip}`, 10, 60_000);
+  if (!rate.allowed) {
+    return {
+      error: `Çok fazla talep gönderildi. Lütfen ${rate.retryAfterSeconds} saniye sonra tekrar deneyin.`,
+    };
+  }
+
+  const turnstile = await getTurnstileVerifier().verify(
+    formData.get("cf-turnstile-response")?.toString(),
+    ip,
+  );
+  if (!turnstile.success) {
+    return { error: "Bot doğrulaması başarısız oldu." };
+  }
+
+  const fullName = String(formData.get("fullName") || "");
+  const email = String(formData.get("email") || "");
+  const subject = String(formData.get("subject") || "");
+  const category = String(formData.get("category") || "general_inquiry");
+  const message = String(formData.get("message") || "");
+
+  const { adapter, db } = getLocalDatabase();
+  try {
+    const created = await createPublicInquiry(db, adapter, {
+      fullName,
+      email,
+      subject,
+      category,
+      message,
+      source: "public_form",
+      request,
+    });
+    return {
+      okInquiry: {
+        inquiryCode: created.inquiryCode,
+        trackingToken: created.trackingToken,
+      },
+    };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "Destek talebi gönderilemedi." };
+  }
+}
+
+export default function IletisimPage() {
+  const { whatsappUrl, contactEmail } = useLoaderData<typeof loader>();
+  const actionData = useActionData<{
+    error?: string;
+    okInquiry?: { inquiryCode: string; trackingToken: string };
+  }>();
+  const navigation = useNavigation();
+  const isSubmitting = navigation.state === "submitting";
 
   return (
     <PublicLayout>
       <section className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-14 space-y-10">
         <div className="space-y-3 max-w-3xl">
-          <Badge variant="brand">İletişim</Badge>
+          <Badge variant="brand">Ücretsiz İletişim ve Ön Destek</Badge>
           <h1 className="text-3xl sm:text-4xl font-extrabold">POK ile İletişime Geçin</h1>
           <p className="text-[var(--color-text-muted)] text-base">
-            Web tasarımı, kurulum yapılandırma veya aylık 120 dakika teknik destek sorularınız için
-            iletişim kanallarımızı kullanabilirsiniz.
+            Üyelik veya WhatsApp hesabı açmanız gerekmeden aşağıdaki form üzerinden ücretsiz bilgi ve
+            ön destek talebi gönderebilirsiniz.
           </p>
         </div>
 
-        <Alert variant="warning" title="Backend Bağlantısı Bilgisi">
-          Bu iletişim formu şu anda istemci tarafı doğrulama ile çalışmaktadır; gerçek e-posta gönderimi
-          sonraki aşamada (Cloudflare / e-posta servis katmanı bağlandığında) aktif edilecektir.
-        </Alert>
+        {actionData?.error && (
+          <Alert variant="danger" title="Talep Gönderilemedi">
+            {actionData.error}
+          </Alert>
+        )}
+
+        {actionData?.okInquiry && (
+          <Alert variant="success" title={`Talebiniz Kaydedildi: ${actionData.okInquiry.inquiryCode}`}>
+            <p className="mb-2">
+              Ön destek kaydınız veritabanına alındı. Üyelik gerekmeden aşağıdaki güvenli takip
+              bağlantısıyla ekibimizin yanıtını görüntüleyebilirsiniz (lütfen bu bağlantıyı saklayın):
+            </p>
+            <Link
+              to={`/destek-takip?kod=${encodeURIComponent(actionData.okInquiry.inquiryCode)}&token=${encodeURIComponent(actionData.okInquiry.trackingToken)}`}
+              className="inline-flex items-center px-3 py-1.5 rounded bg-[var(--color-primary)] text-[var(--color-primary-foreground)] font-mono text-xs font-bold"
+            >
+              Talebi Takip Et ({actionData.okInquiry.inquiryCode}) →
+            </Link>
+          </Alert>
+        )}
 
         <div className="grid lg:grid-cols-12 gap-8 items-start">
-          {/* Form */}
+          {/* Ücretsiz Misafir Destek / İletişim Formu */}
           <Card className="lg:col-span-7">
             <CardBody>
-              <h2 className="text-lg font-bold mb-4">İletişim Formu</h2>
-              <form onSubmit={handleSubmit} noValidate className="space-y-4">
+              <h2 className="text-lg font-bold mb-1">Ücretsiz Destek &amp; Bilgi Formu</h2>
+              <p className="text-xs text-[var(--color-text-muted)] mb-4">
+                Bu form üzerinden iletilen sorular misafir talebi olarak kaydedilir; özel müşteri
+                paneli verileri veya destek dakikası gerektirmez.
+              </p>
+              <Form method="post" className="space-y-4">
                 <div className="grid sm:grid-cols-2 gap-4">
                   <Input
                     id="contact-name"
+                    name="fullName"
                     label="Ad Soyad"
                     required
                     placeholder="Adınız Soyadınız"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    error={errors.name}
                   />
                   <Input
                     id="contact-email"
+                    name="email"
                     type="email"
                     label="E-posta"
                     required
                     placeholder="ornek@eposta.com"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    error={errors.email}
                   />
                 </div>
 
-                <Select
-                  id="contact-topic"
-                  label="Konu"
-                  value={topic}
-                  onChange={(e) => setTopic(e.target.value)}
-                  options={[
-                    { value: "web_design", label: "Web Sitesi Tasarımı" },
-                    { value: "setup", label: "Kurulum ve Yapılandırma" },
-                    { value: "support", label: "Aylık 120 Dk Teknik Destek" },
-                    { value: "other", label: "Diğer" },
-                  ]}
-                />
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <Input
+                    id="contact-subject"
+                    name="subject"
+                    label="Konu"
+                    required
+                    placeholder="Kısa talep başlığı"
+                  />
+                  <Select
+                    id="contact-category"
+                    name="category"
+                    label="Kategori"
+                    options={Object.entries(TICKET_CATEGORY_LABELS).map(([value, label]) => ({
+                      value,
+                      label,
+                    }))}
+                  />
+                </div>
 
                 <Textarea
                   id="contact-message"
+                  name="message"
                   label="Mesajınız"
                   required
-                  placeholder="İhtiyacınızı veya sorunuzu kısaca açıklayın..."
-                  value={message}
-                  onChange={(e) => setMessage(e.target.value)}
-                  error={errors.message}
+                  rows={5}
+                  placeholder="İhtiyacınızı veya sorunuzu kısaca açıklayın (en az 10 karakter)..."
                 />
 
-                <Button type="submit">Formu Doğrula (Önizleme)</Button>
-              </form>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button type="submit" loading={isSubmitting}>
+                    Ücretsiz Destek Talebi Gönder
+                  </Button>
+                  <Link
+                    to="/destek-takip"
+                    className="text-xs text-[var(--color-primary)] hover:underline"
+                  >
+                    Mevcut Misafir Talebini Sorgula →
+                  </Link>
+                </div>
+              </Form>
             </CardBody>
           </Card>
 
@@ -130,21 +212,28 @@ export default function IletisimPage() {
               <CardBody className="space-y-2.5">
                 <div className="flex items-center gap-2">
                   <MessageSquare className="w-5 h-5 text-[var(--color-primary)]" aria-hidden="true" />
-                  <h2 className="text-base font-bold">Kurumsal WhatsApp Business</h2>
+                  <h2 className="text-base font-bold">İsteğe Bağlı WhatsApp Business</h2>
                 </div>
-                {SITE_CONFIG.contact.whatsappBusinessUrl ? (
-                  <a
-                    href={SITE_CONFIG.contact.whatsappBusinessUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center px-4 py-2 rounded-lg bg-[var(--color-primary)] text-[var(--color-primary-foreground)] text-xs font-semibold"
-                  >
-                    WhatsApp ile Yaz
-                  </a>
+                {whatsappUrl ? (
+                  <div className="space-y-2">
+                    <p className="text-xs text-[var(--color-text-muted)]">
+                      İsterseniz doğrudan WhatsApp üzerinden yazabilirsiniz; mesajlarınız destek
+                      ekibimiz tarafından manuel olarak incelenir (zorunlu değildir).
+                    </p>
+                    <a
+                      href={whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center px-4 py-2 rounded-lg bg-[var(--color-primary)] text-[var(--color-primary-foreground)] text-xs font-semibold"
+                    >
+                      WhatsApp ile Yaz (wa.me)
+                    </a>
+                  </div>
                 ) : (
                   <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                    {SITE_CONFIG.contact.phoneNote} (Yönetici ayarlarından bağlandığında aktif düğme
-                    görünecektir.)
+                    WhatsApp Business iletişim numarası yönetici panelinden henüz
+                    yapılandırılmamıştır. Sahte numara gösterilmez; form üzerinden ücretsiz destek
+                    talebi gönderebilirsiniz.
                   </p>
                 )}
               </CardBody>
@@ -154,23 +243,24 @@ export default function IletisimPage() {
               <CardBody className="space-y-2.5">
                 <div className="flex items-center gap-2">
                   <Headphones className="w-5 h-5 text-[var(--color-primary)]" aria-hidden="true" />
-                  <h2 className="text-base font-bold">Müşteri Destek Sistemi</h2>
+                  <h2 className="text-base font-bold">Kayıtlı Müşteri Destek Paneli</h2>
                 </div>
                 <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                  Mevcut müşterilerimiz destek talebi oluşturabilir ve AnyDesk randevusu planlayabilir.
+                  Mevcut müşterilerimiz panellerinden destek talebi açabilir, AnyDesk randevusu
+                  alabilir ve kalan destek dakikalarını görebilir.
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Link
-                    to={SITE_CONFIG.contact.supportPortalPath}
-                    className="inline-flex items-center px-3.5 py-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] text-xs font-semibold text-[var(--color-primary)] hover:border-[var(--color-primary)]"
+                    to="/giris"
+                    className="inline-flex items-center px-4 py-2 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-primary)] text-xs font-semibold"
                   >
-                    Destek Paneline Git (Demo)
+                    Müşteri Girişi
                   </Link>
                   <Link
-                    to="/hizmetler/teknik-destek"
-                    className="inline-flex items-center px-3.5 py-2 rounded-lg border border-[var(--color-border)] text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
+                    to="/panel/destek"
+                    className="inline-flex items-center px-4 py-2 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-primary)] text-xs font-semibold"
                   >
-                    Destek Kapsamı
+                    Destek Panelim
                   </Link>
                 </div>
               </CardBody>
@@ -180,19 +270,14 @@ export default function IletisimPage() {
               <CardBody className="space-y-2">
                 <div className="flex items-center gap-2">
                   <Info className="w-5 h-5 text-[var(--color-primary)]" aria-hidden="true" />
-                  <h2 className="text-base font-bold">Genel İletişim ve Künye Bilgileri</h2>
+                  <h2 className="text-base font-bold">İletişim Bilgileri</h2>
                 </div>
                 <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                  <strong>Alan Adı:</strong> {SITE_CONFIG.domain}
+                  E-posta: {contactEmail ?? "Yönetici ayarlarından yapılandırılacak"}
                 </p>
                 <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                  <strong>Saat Dilimi:</strong> {SITE_CONFIG.timezone}
-                </p>
-                <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                  {SITE_CONFIG.contact.companyTitleNote}
-                </p>
-                <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                  {SITE_CONFIG.contact.addressNote}
+                  Çalışma Saatleri (Europe/Istanbul): Çarşamba, Perşembe, Cuma 21:00–22:00 · Diğer
+                  günler kesinleşme sürecindedir.
                 </p>
               </CardBody>
             </Card>

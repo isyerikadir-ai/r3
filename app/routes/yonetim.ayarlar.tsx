@@ -56,7 +56,23 @@ export async function action({ request }: ActionFunctionArgs) {
   const workingHoursNote = String(formData.get("workingHoursNote") || "").trim();
   const officialHolidaysNote = String(formData.get("officialHolidaysNote") || "").trim();
   const baseSupportMinutesRaw = Number(formData.get("baseSupportMinutes") || 120);
-  const appointmentDurationRaw = Number(formData.get("appointmentDurationMin") || 30);
+  const appointmentDurationStr = String(formData.get("appointmentDurationMin") || "").trim();
+  const appointmentDurationMin =
+    appointmentDurationStr === "30" ? 30 : appointmentDurationStr === "60" ? 60 : null;
+  const minuteRolloverPolicy = String(formData.get("minuteRolloverPolicy") || "undecided") as
+    | "undecided"
+    | "no_rollover"
+    | "rollover_limited";
+  const noShowDeductionPolicy = String(formData.get("noShowDeductionPolicy") || "undecided") as
+    | "undecided"
+    | "no_deduction"
+    | "deduct_slot";
+  const whatsappDeductionPolicy = String(formData.get("whatsappDeductionPolicy") || "undecided") as
+    | "undecided"
+    | "no_deduction"
+    | "technical_work_only";
+  const extraSupportPricingNote = String(formData.get("extraSupportPricingNote") || "").trim();
+  const sessionAutoDeductOnComplete = formData.get("sessionAutoDeductOnComplete") === "on";
   const defaultCurrency = String(formData.get("defaultCurrency") || "TRY").trim() || "TRY";
   const packagesVisible = formData.get("packagesVisible") === "on";
   const maintenanceMode = formData.get("maintenanceMode") === "on";
@@ -70,8 +86,8 @@ export async function action({ request }: ActionFunctionArgs) {
   if (!Number.isInteger(baseSupportMinutesRaw) || baseSupportMinutesRaw < 15 || baseSupportMinutesRaw > 10000) {
     return { error: "Destek paketi temel dakika miktarı 15 ile 10000 arasında tam sayı olmalıdır." };
   }
-  if (appointmentDurationRaw !== 30 && appointmentDurationRaw !== 60) {
-    return { error: "Randevu süresi 30 veya 60 dakika olmalıdır." };
+  if (appointmentDurationStr && appointmentDurationMin === null) {
+    return { error: "Randevu süresi boş (kararsız), 30 veya 60 dakika olmalıdır." };
   }
 
   const { db } = getLocalDatabase();
@@ -85,7 +101,12 @@ export async function action({ request }: ActionFunctionArgs) {
       workingHoursNote,
       officialHolidaysNote,
       baseSupportMinutes: baseSupportMinutesRaw,
-      appointmentDurationMin: appointmentDurationRaw,
+      appointmentDurationMin,
+      minuteRolloverPolicy,
+      noShowDeductionPolicy,
+      whatsappDeductionPolicy,
+      extraSupportPricingNote,
+      sessionAutoDeductOnComplete,
       defaultCurrency,
       packagesVisible,
       maintenanceMode,
@@ -197,13 +218,63 @@ export default function YonetimAyarlarPage() {
             <Select
               id="appointmentDurationMin"
               name="appointmentDurationMin"
-              label="Varsayılan Randevu Süresi"
-              defaultValue={String(settings.appointmentDurationMin)}
+              label="Varsayılan Randevu Slot Süresi"
+              defaultValue={settings.appointmentDurationMin ? String(settings.appointmentDurationMin) : ""}
               options={[
+                { value: "", label: "Henüz karara bağlanmadı (Randevu rezervasyonu kapalı)" },
                 { value: "30", label: "30 dakika" },
                 { value: "60", label: "60 dakika" },
               ]}
+              hint="Kesinleştirilmeden boş bırakıldığında müşteri takvimi rezervasyona kapalı kalır."
             />
+            <Select
+              id="minuteRolloverPolicy"
+              name="minuteRolloverPolicy"
+              label="Kullanılmayan Dakika Devri"
+              defaultValue={settings.minuteRolloverPolicy}
+              options={[
+                { value: "undecided", label: "Henüz karara bağlanmadı" },
+                { value: "no_rollover", label: "Sonraki aya devretmez" },
+                { value: "rollover_limited", label: "Kısmi / dönem içi devir" },
+              ]}
+            />
+            <Select
+              id="noShowDeductionPolicy"
+              name="noShowDeductionPolicy"
+              label="Randevuya Gelmeme (No-Show) Dakika Politikası"
+              defaultValue={settings.noShowDeductionPolicy}
+              options={[
+                { value: "undecided", label: "Henüz karara bağlanmadı" },
+                { value: "no_deduction", label: "Dakika düşülmez" },
+                { value: "deduct_slot", label: "Randevu süresi kadar düşülür" },
+              ]}
+            />
+            <Select
+              id="whatsappDeductionPolicy"
+              name="whatsappDeductionPolicy"
+              label="WhatsApp Destek Süresi Düşüm Kuralı"
+              defaultValue={settings.whatsappDeductionPolicy}
+              options={[
+                { value: "undecided", label: "Henüz karara bağlanmadı" },
+                { value: "no_deduction", label: "WhatsApp görüşmelerinden düşülmez" },
+                { value: "technical_work_only", label: "Yalnızca operatörün fiili teknik çalışma oturumunda düşülür" },
+              ]}
+            />
+            <Input
+              id="extraSupportPricingNote"
+              name="extraSupportPricingNote"
+              label="Ek 30/60 Dakika Ücretlendirme Politikası"
+              placeholder="Henüz karara bağlanmadı"
+              defaultValue={settings.extraSupportPricingNote}
+            />
+            <div className="md:col-span-2">
+              <Checkbox
+                id="sessionAutoDeductOnComplete"
+                name="sessionAutoDeductOnComplete"
+                label="Destek oturumu tamamlandığında fiili çalışma süresini otomatik düş (aksi halde yalnızca yönetici/onaylı işlemde düşülür)"
+                defaultChecked={settings.sessionAutoDeductOnComplete}
+              />
+            </div>
             <Textarea
               id="workingHoursNote"
               name="workingHoursNote"
