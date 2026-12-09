@@ -84,4 +84,4 @@ Rollback testi, bozuk snapshot semantiği, eşzamanlı revizyon limiti, upload a
 
 ## 11. Git teslim bilgisi
 
-Commit/push bilgileri teslimden sonra aşağıya yazılacaktır. Aşama 9 kapsamının tümü tamamlanmadığı, ancak kullanıcı değişiklikleri güvenle saklanmak istendiği için rapor durumu “kısmen tamamlandı” olarak kalacaktır.
+Kod ve test değişikliklerinin commit'i: `b29045c` (`feat: improve POK project integrity and software quality`). Bu kod commit'i için GitHub push ve uzak HEAD doğrulaması bu rapor güncellemesi hazırlanırken bekliyor. Aşama 9 kapsamının tümü tamamlanmadığı, ancak kullanıcı değişiklikleri güvenle saklanmak istendiği için rapor durumu “kısmen tamamlandı” olarak kalacaktır.
