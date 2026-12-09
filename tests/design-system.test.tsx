@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { Alert, Badge, Button, Card, EmptyState, LoadingState, ToastProvider } from "~/components/ui";
+import { CUSTOMER_MENU_ITEMS, ADMIN_MENU_ITEMS } from "~/components/layout";
+import { buildPageMeta } from "~/lib/seo";
+import { formatCurrencyTry, formatDateTimeIstanbul } from "~/lib/format";
+import { MOCK_PACKAGES } from "~/data/mock/pokData";
+
+describe("POK Siyah-Sarı Tasarım Sistemi ve Ortak Bileşenler", () => {
+  it("Button, Badge, Alert, Card, LoadingState ve EmptyState bileşenlerini doğru render eder", () => {
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <Card>
+            <Badge variant="brand">POK</Badge>
+            <Button>İşlemi Başlat</Button>
+            <Alert variant="warning" title="Demo Uyarı">
+              Örnek mesaj
+            </Alert>
+            <LoadingState label="Yükleniyor testi" />
+            <EmptyState title="Kayıt yok" description="Açıklama" />
+          </Card>
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("button", { name: "İşlemi Başlat" })).toBeInTheDocument();
+    expect(screen.getByText("Demo Uyarı")).toBeInTheDocument();
+    expect(screen.getByText("Yükleniyor testi")).toBeInTheDocument();
+    expect(screen.getByText("Kayıt yok")).toBeInTheDocument();
+  });
+
+  it("Müşteri panelinde 14 menü, yönetici panelinde 21 menü eksiksiz tanımlıdır", () => {
+    expect(CUSTOMER_MENU_ITEMS).toHaveLength(14);
+    expect(ADMIN_MENU_ITEMS).toHaveLength(21);
+  });
+
+  it("SEO meta yardımcısı herkese açık sayfalar için canonical ve index, paneller için noindex üretir", () => {
+    const publicMeta = buildPageMeta({
+      title: "Hizmetler",
+      description: "Açıklama",
+      path: "/hizmetler",
+    });
+    expect(publicMeta).toContainEqual({ name: "robots", content: "index, follow" });
+    expect(publicMeta).toContainEqual({
+      tagName: "link",
+      rel: "canonical",
+      href: "https://pok.com.tr/hizmetler",
+    });
+
+    const panelMeta = buildPageMeta({
+      title: "Panel",
+      description: "Özel",
+      path: "/panel",
+      noIndex: true,
+    });
+    expect(panelMeta).toContainEqual({ name: "robots", content: "noindex, nofollow" });
+  });
+
+  it("Sabit fiyat uydurmaz ve TR para/tarih biçimlendirmesini doğru yapar", () => {
+    for (const pkg of MOCK_PACKAGES) {
+      expect(pkg.priceKurus).toBeNull();
+    }
+    expect(formatCurrencyTry(null)).toBe("Yönetici tarafından belirlenecek");
+    expect(formatCurrencyTry(150000)).toContain("1.500,00");
+    expect(formatDateTimeIstanbul("2026-12-10T18:00:00Z")).toContain("21:00");
+  });
+});

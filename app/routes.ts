@@ -1,0 +1,61 @@
+import { type RouteConfig, index, layout, route } from "@react-router/dev/routes";
+
+export default [
+  // Herkese açık sayfalar
+  index("routes/home.tsx"),
+  route("hakkimizda", "routes/hakkimizda.tsx"),
+  route("hizmetler", "routes/hizmetler.tsx"),
+  route("hizmetler/web-sitesi-tasarimi", "routes/hizmetler.web-tasarim.tsx"),
+  route("hizmetler/kurulum-destegi", "routes/hizmetler.kurulum.tsx"),
+  route("hizmetler/teknik-destek", "routes/hizmetler.teknik-destek.tsx"),
+  route("paketler", "routes/paketler.tsx"),
+  route("portfoy", "routes/portfoy.tsx"),
+  route("sikca-sorulan-sorular", "routes/sss.tsx"),
+  route("iletisim", "routes/iletisim.tsx"),
+  route("kayit", "routes/kayit.tsx"),
+  route("giris", "routes/giris.tsx"),
+  route("yasal/:slug", "routes/yasal.tsx"),
+
+  // Müşteri Paneli (noindex — 14 menü)
+  layout("routes/panel.layout.tsx", [
+    route("panel", "routes/panel.index.tsx"),
+    route("panel/profil", "routes/panel.section.tsx", { id: "panel-profil" }),
+    route("panel/siparisler", "routes/panel.section.tsx", { id: "panel-siparisler" }),
+    route("panel/projeler", "routes/panel.section.tsx", { id: "panel-projeler" }),
+    route("panel/projeler/yeni-talep", "routes/panel.yeni-web-talebi.tsx"),
+    route("panel/destek", "routes/panel.section.tsx", { id: "panel-destek" }),
+    route("panel/destek/yeni", "routes/panel.section.tsx", { id: "panel-destek-yeni" }),
+    route("panel/randevular", "routes/panel.section.tsx", { id: "panel-randevular" }),
+    route("panel/destek-paketi", "routes/panel.section.tsx", { id: "panel-destek-paketi" }),
+    route("panel/destek-suresi", "routes/panel.section.tsx", { id: "panel-destek-suresi" }),
+    route("panel/ek-hizmetler", "routes/panel.section.tsx", { id: "panel-ek-hizmetler" }),
+    route("panel/odemeler", "routes/panel.section.tsx", { id: "panel-odemeler" }),
+    route("panel/belgeler", "routes/panel.section.tsx", { id: "panel-belgeler" }),
+    route("panel/guvenlik", "routes/panel.section.tsx", { id: "panel-guvenlik" }),
+  ]),
+
+  // Yönetici Paneli (noindex — 21 menü)
+  layout("routes/yonetim.layout.tsx", [
+    route("yonetim", "routes/yonetim.index.tsx"),
+    route("yonetim/musteriler", "routes/yonetim.section.tsx", { id: "admin-musteriler" }),
+    route("yonetim/siparisler", "routes/yonetim.section.tsx", { id: "admin-siparisler" }),
+    route("yonetim/shopier-odemeleri", "routes/yonetim.section.tsx", { id: "admin-shopier" }),
+    route("yonetim/projeler", "routes/yonetim.section.tsx", { id: "admin-projeler" }),
+    route("yonetim/briefler", "routes/yonetim.section.tsx", { id: "admin-briefler" }),
+    route("yonetim/revizyonlar", "routes/yonetim.section.tsx", { id: "admin-revizyonlar" }),
+    route("yonetim/destek-talepleri", "routes/yonetim.section.tsx", { id: "admin-destek" }),
+    route("yonetim/whatsapp-talepleri", "routes/yonetim.section.tsx", { id: "admin-whatsapp" }),
+    route("yonetim/randevular", "routes/yonetim.section.tsx", { id: "admin-randevular" }),
+    route("yonetim/calisma-saatleri", "routes/yonetim.section.tsx", { id: "admin-calisma" }),
+    route("yonetim/destek-paketleri", "routes/yonetim.section.tsx", { id: "admin-paketler" }),
+    route("yonetim/destek-dakikalari", "routes/yonetim.section.tsx", { id: "admin-dakikalar" }),
+    route("yonetim/ek-hizmetler", "routes/yonetim.section.tsx", { id: "admin-ek-hizmetler" }),
+    route("yonetim/abonelikler", "routes/yonetim.section.tsx", { id: "admin-abonelikler" }),
+    route("yonetim/iptal-iadeler", "routes/yonetim.section.tsx", { id: "admin-iadeler" }),
+    route("yonetim/dosyalar", "routes/yonetim.section.tsx", { id: "admin-dosyalar" }),
+    route("yonetim/bildirimler", "routes/yonetim.section.tsx", { id: "admin-bildirimler" }),
+    route("yonetim/yetkiler", "routes/yonetim.section.tsx", { id: "admin-yetkiler" }),
+    route("yonetim/ayarlar", "routes/yonetim.section.tsx", { id: "admin-ayarlar" }),
+    route("yonetim/guvenlik-kayitlari", "routes/yonetim.section.tsx", { id: "admin-guvenlik" }),
+  ]),
+] satisfies RouteConfig;
