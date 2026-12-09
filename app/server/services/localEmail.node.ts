@@ -66,7 +66,7 @@ export class LocalPreviewEmailProvider implements IEmailProvider {
 
     if (process.env.NODE_ENV !== "production" && process.env.VITEST !== "true") {
       console.info(
-        `[POK DEV E-POSTA ÖNİZLEME] Kime: ${entry.to} | Konu: ${entry.subject} | Şablon: ${entry.templateKey}`,
+        `[POK DEV E-POSTA ÖNİZLEME] Şablon: ${entry.templateKey}`,
       );
     }
 

@@ -2,6 +2,41 @@ import { createHash, randomUUID } from "node:crypto";
 import type { AppDatabase } from "~/server/db/client";
 import { auditLogs, consentRecords } from "~/server/db/schema";
 
+const NEVER_INDEX_PATHS = new Set([
+  "/giris",
+  "/kayit",
+  "/sifremi-unuttum",
+  "/sifre-sifirla",
+  "/eposta-dogrula",
+  "/destek-takip",
+]);
+
+export function applyBaselineSecurityHeaders(
+  input: HeadersInit,
+  requestUrl: string,
+  options: { forceNoStore?: boolean } = {},
+): Headers {
+  const headers = new Headers(input);
+  const url = new URL(requestUrl);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "SAMEORIGIN");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+
+  if (url.protocol === "https:") {
+    headers.set("Strict-Transport-Security", "max-age=31536000");
+  }
+
+  const privatePath =
+    /^\/(?:panel|yonetim|api)(?:\/|$)/.test(url.pathname) || NEVER_INDEX_PATHS.has(url.pathname);
+  if (privatePath) {
+    headers.set("X-Robots-Tag", "noindex, nofollow");
+    headers.set("Cache-Control", "private, no-store, max-age=0");
+  }
+  if (options.forceNoStore) headers.set("Cache-Control", "no-store");
+  return headers;
+}
+
 export function sha256Hex(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }

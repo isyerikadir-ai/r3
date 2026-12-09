@@ -44,6 +44,10 @@ export function buildPageMeta({
   noIndex = false,
 }: PageSeoOptions): MetaDescriptor[] {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const isPrivatePath =
+    /^\/(?:panel|yonetim|api)(?:\/|$)/.test(normalizedPath) ||
+    ["/giris", "/kayit", "/sifremi-unuttum", "/sifre-sifirla", "/eposta-dogrula", "/destek-takip"].includes(normalizedPath);
+  const shouldNoIndex = noIndex || isPrivatePath;
   const canonicalUrl = `${SITE_ORIGIN}${normalizedPath === "/" ? "" : normalizedPath}`;
   const fullTitle = title.includes(SITE_BRAND) ? title : `${title} | ${SITE_BRAND}`;
 
@@ -62,7 +66,7 @@ export function buildPageMeta({
     { name: "twitter:description", content: description },
   ];
 
-  if (noIndex) {
+  if (shouldNoIndex) {
     descriptors.push({ name: "robots", content: "noindex, nofollow" });
   } else {
     descriptors.push({ name: "robots", content: "index, follow" });

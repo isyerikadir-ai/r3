@@ -24,7 +24,7 @@ Dosya bazındaki değişikliklerin tamamı commit diff'inde görülebilir. `git 
 
 ## 3. Veritabanı ve migration
 
-0006 eklemeli migration; `notifications` retry/event alanlarını, `private_files.delete_status` alanını, indeksleri ve sipariş başına proje/hak tekilliğini ekler. Mevcut satırları silen veya tabloyu sıfırlayan komut yoktur. `npx drizzle-kit check` başarılıdır. Yeni 0007 migration oluşturulmadı.
+0006 eklemeli migration; `notifications` retry/event alanlarını, `private_files.delete_status` alanını, indeksleri ve sipariş başına proje/hak tekilliğini ekler. Mevcut satırları silen veya tabloyu sıfırlayan komut yoktur. Bu raporun takip bölümünde sipariş idempotency anahtarı için 0007 eklemeli migration oluşturulmuştur.
 
 Local SQLite atomik adımları transaction içinde çalıştırır. D1 aynı sözleşmeyi `batch` ve koşullu SQL/assertion adımlarıyla uygular; fakat bu ortamda Workerd/D1 test suite’i çalışmadığı için iki adaptörün eşdeğer runtime davranışı tam doğrulanamamıştır.
 
@@ -35,7 +35,7 @@ Local SQLite atomik adımları transaction içinde çalıştırır. D1 aynı sö
 ## 5. Sipariş, ödeme ve Shopier
 
 - Sipariş snapshot'ı, ana sipariş, kalem ve audit kaydı aynı atomik yazım birimindedir; snapshot ürün adı, fiyat, para birimi ve kapsamı saklar.
-- Sipariş numarası adapter sayacıyla benzersiz üretilir. Aynı müşteri isteğinin tekrar gönderilmesine karşı **order-create idempotency key henüz yoktur**.
+- Sipariş numarası adapter sayacıyla benzersiz üretilir. Takip çalışmasında order-create idempotency key ve benzersiz indeks eklendi; aynı anahtarlı tekrarlar mevcut siparişi döndürür.
 - Webhook imzası ham HTTP body üzerinden doğrulanır; `order.created` tek başına ödeme kanıtı değildir. Başarısız işleme `failed` kaydedilir ve aynı delivery tekrar geldiğinde yeniden işlenebilir. İşlenmiş teslimat aynı delivery hash'i için atlanır.
 - Shopier kimliğinin başka POK siparişiyle bağlı olduğu görüldüğünde otomatik bağlama durdurulur ve inceleme kaydı oluşturulur. Manuel eşleştirme mevcut kodda Admin rolü, zorunlu gerekçe/kanıt referansı ve Shopier API'den `paid` doğrulaması ister.
 - Ödeme/köprü, destek hakkı ve proje oluşturma alt işlemlerinde atomik yazımlar ve benzersiz indeksler vardır. Buna rağmen sipariş durumu, payment, entitlement/project, webhook olayı ve audit tek uçtan uca transaction değildir. Hata aralığında kısmi durum kalma riski sürer. Eşzamanlı aynı Shopier ID yarışları ve manuel eşleştirme uçtan uca hata enjeksiyonu tamamlanmadı.
@@ -74,14 +74,31 @@ Rollback testi, bozuk snapshot semantiği, eşzamanlı revizyon limiti, upload a
 
 ## 10. Bilinen açıklar ve riskler
 
-1. Müşteri order-create isteğinde idempotency anahtarı yok.
-2. Ödeme, sipariş durumu, haklar, proje, webhook event ve audit için uçtan uca atomik transaction kanıtlanmadı.
-3. Shopier aynı-ID eşzamanlı yarışları ve manuel eşleştirme sonrası hata aralıkları ayrıca test edilmeli.
-4. Notification `sending` kayıtları çökme sonrasında operasyonda görünür/reconcile edilmiyor; otomatik retry yok.
-5. File reconciliation yalnızca ilk 1.000 nesneyi sayar; sayfalı yönetici iş akışı yok. Eşzamanlı tekrar delete durumunda idempotency ayrıca doğrulanmalı.
-6. Public/customer/admin/support kapsamlı tasarım yenilemesi ve gerçek tarayıcı doğrulaması yapılmadı.
-7. Cloudflare Workerd suite'i ortamın loopback `EPERM` kısıtı nedeniyle çalışmadı.
+1. Ödeme, sipariş durumu, haklar, proje, webhook event ve audit için uçtan uca atomik transaction kanıtlanmadı.
+2. Shopier aynı-ID eşzamanlı yarışları ve manuel eşleştirme sonrası hata aralıkları ayrıca test edilmeli.
+3. Notification `sending` kayıtları çökme sonrasında operasyonda görünür/reconcile edilmiyor; otomatik retry yok.
+4. File reconciliation yalnızca ilk 1.000 nesneyi sayar; sayfalı yönetici iş akışı yok. Eşzamanlı tekrar delete durumunda idempotency ayrıca doğrulanmalı.
+5. Public/customer/admin/support kapsamlı tasarım yenilemesi ve gerçek tarayıcı doğrulaması yapılmadı.
+6. Cloudflare Workerd suite'i ortamın loopback `EPERM` kısıtı nedeniyle çalışmadı.
 
 ## 11. Git teslim bilgisi
 
 Kod ve test değişikliklerinin commit'i: `b29045c` (`feat: improve POK project integrity and software quality`). Denetim raporu commit'i: `0e662cd` (`docs: record Stage 9 review and verification`). Her iki commit GitHub `main` dalına push edildi; push sonrası doğrulamada uzak `main` hash'i `0e662cd871fe7d93b77f0e952396734d801c82ca` idi. Aşama 9 kapsamının tümü tamamlanmadığı, ancak kullanıcı değişiklikleri güvenle saklandığı için rapor durumu “kısmen tamamlandı” olarak kalacaktır.
+
+## 12. Takip çalışması — sipariş idempotency ve güvenlik sertleştirmesi
+
+Bu takip çalışması `2957548898b87a18b398cbbac47c56bd382580fe` başlangıç commit'inden, temiz çalışma ağacında başladı. Önceki commitlerdeki değişiklikler korundu. Bu takipte:
+
+- Sipariş oluşturma anahtarı `orders.request_idempotency_key` alanı ve `uq_orders_request_idempotency_key` unique indeksiyle saklanır. `drizzle/0007_order_request_idempotency.sql` eklemeli migration'dır; 0006 migration'ı değiştirilmedi.
+- Paketler ve müşteri ek hizmet formları anahtar gönderir. Aynı anahtar aynı müşteri ve ürünle tekrar gelirse mevcut sipariş döner; farklı hesap/ürün için kullanılırsa reddedilir. Eşzamanlı çağrı testi tek sipariş oluştuğunu doğrular.
+- Testler tekrar, yarış, anahtar çakışması ve geçersiz anahtarı kapsar.
+- Staging/production'da geçerli `BETTER_AUTH_SECRET` yoksa kimlik doğrulama başlamaz. Özel sayfalar `noindex` alır; temel güvenlik başlıkları hata yanıtlarında da uygulanır. Modal klavye odağı ve gizlilik odaklı log iyileştirmeleri eklendi.
+
+Takip değişikliklerinden sonraki doğrulama:
+
+- `npx drizzle-kit check`, `npm run typecheck`, `npm run lint`, `npm run build` ve `git diff --check`: başarılı.
+- `npx vitest run`: **42 geçti, 9 atlandı**; Cloudflare suite'i `listen EPERM: operation not permitted 127.0.0.1` nedeniyle başlatılamadı. Cloudflare dışı koşu: **10 dosya, 42 test geçti**.
+- Kaynak dosyalarında private key, GitHub token ve Stripe key biçimleri için desen taramasında eşleşme bulunmadı. Bu, uzman secret scanner değildir.
+- Gerçek Shopier, uzak Cloudflare, müşteri verisi veya deploy kullanılmadı.
+
+Bu takip çalışması Aşama 9'un tümünü tamamlamaz. D1/Workerd runtime doğrulaması, gerçek tarayıcı ve görsel inceleme, kapsamlı panel tasarımı, ödeme akışının uçtan uca bütünlüğü ve kalan hata/yarış testleri açık kalır.

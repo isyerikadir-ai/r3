@@ -69,6 +69,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
   return {
     dbProducts: activeDbProducts,
+    orderKeys: Object.fromEntries(activeDbProducts.map((product) => [product.id, crypto.randomUUID()])),
     preselectedSlug,
     isAuthenticated: Boolean(authCtx),
   };
@@ -80,6 +81,7 @@ export async function action({ request }: ActionFunctionArgs) {
   }
   const formData = await request.formData();
   const productId = String(formData.get("productId") || "").trim();
+  const idempotencyKey = String(formData.get("idempotencyKey") || "").trim();
   const slug = String(formData.get("slug") || "").trim();
 
   const authCtx = await getAuthenticatedContext(request);
@@ -93,6 +95,11 @@ export async function action({ request }: ActionFunctionArgs) {
       error: "Sipariş oluşturmak için e-posta adresinizin doğrulanmış ve hesabınızın aktif olması gerekir.",
     };
   }
+  if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idempotencyKey)) {
+    return {
+      error: "Sipariş isteği anahtarı geçersiz. Sayfayı yenileyip tekrar deneyin.",
+    };
+  }
 
   const { adapter, db } = getLocalDatabase();
   try {
@@ -101,6 +108,7 @@ export async function action({ request }: ActionFunctionArgs) {
       customerCode: authCtx.customer.customerCode,
       customerEmail: authCtx.user.email,
       productId,
+      idempotencyKey,
       request,
     });
     return redirect(`/panel/siparisler/${created.orderId}`);
@@ -112,7 +120,7 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function PaketlerPage() {
-  const { dbProducts, preselectedSlug, isAuthenticated } = useLoaderData<typeof loader>();
+  const { dbProducts, orderKeys, preselectedSlug, isAuthenticated } = useLoaderData<typeof loader>();
   const actionData = useActionData<{ error?: string }>();
   const navigation = useNavigation();
   const isSubmitting = navigation.state === "submitting";
@@ -257,6 +265,7 @@ export default function PaketlerPage() {
                         <Form method="post">
                           <input type="hidden" name="productId" value={pkg.id} />
                           <input type="hidden" name="slug" value={pkg.slug} />
+                          <input type="hidden" name="idempotencyKey" value={orderKeys[pkg.id]} />
                           <Button type="submit" variant="primary" className="w-full" loading={isSubmitting}>
                             {isAuthenticated
                               ? "Sipariş Oluştur ve Shopier ile Öde"

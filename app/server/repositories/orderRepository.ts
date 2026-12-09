@@ -33,6 +33,43 @@ import {
 
 export { ORDER_STATUS_EXPLANATIONS, ORDER_STATUS_LABELS };
 
+async function getIdempotentOrderResult(
+  db: AppDatabase,
+  requestKey: string,
+  customerId: string,
+  productId: string,
+) {
+  const [existing] = await db
+    .select({
+      orderId: orders.id,
+      orderCode: orders.orderCode,
+      customerId: orders.customerId,
+      productId: serviceProductSnapshots.productId,
+      checkoutUrl: orders.shopierCheckoutUrlUsed,
+      amountKurus: orders.totalAmountKurus,
+      currency: orders.currency,
+      productName: serviceProductSnapshots.name,
+    })
+    .from(orders)
+    .innerJoin(orderItems, eq(orderItems.orderId, orders.id))
+    .innerJoin(serviceProductSnapshots, eq(serviceProductSnapshots.id, orderItems.productSnapshotId))
+    .where(eq(orders.requestIdempotencyKey, requestKey))
+    .limit(1);
+  if (!existing) return null;
+  if (existing.customerId !== customerId || existing.productId !== productId) {
+    throw new Error("Bu sipariş isteği anahtarı farklı bir hesap veya paket için kullanılmış.");
+  }
+  if (!existing.checkoutUrl) throw new Error("Mevcut siparişin ödeme bağlantısı eksik; yönetici incelemesi gerekiyor.");
+  return {
+    orderId: existing.orderId,
+    orderCode: existing.orderCode,
+    checkoutUrl: existing.checkoutUrl,
+    amountKurus: existing.amountKurus,
+    currency: existing.currency,
+    productName: existing.productName,
+  };
+}
+
 /**
  * Doğrulanmış oturum sahibi müşteri için sunucuda fiyat hesaplayarak yeni POK siparişi oluşturur.
  * İstemciden fiyat/tutar/durum almaz; pasif veya Shopier checkout bağlantısı olmayan ürünlerde
@@ -46,9 +83,19 @@ export async function createPokOrderForCustomer(
     customerCode: string;
     customerEmail: string;
     productId: string;
+    idempotencyKey?: string;
     request?: Request;
   },
 ) {
+  const requestKey = params.idempotencyKey?.trim() || null;
+  if (requestKey && (!/^[A-Za-z0-9._:-]{16,128}$/.test(requestKey))) {
+    throw new Error("Sipariş istek anahtarı geçersiz.");
+  }
+  if (requestKey) {
+    const existing = await getIdempotentOrderResult(db, requestKey, params.customerId, params.productId);
+    if (existing) return existing;
+  }
+
   const [product] = await db
     .select()
     .from(serviceProducts)
@@ -85,12 +132,20 @@ export async function createPokOrderForCustomer(
   });
 
   const now = new Date();
-  await getAdapterForDb(db, adapter).executeAtomic([
+  try {
+    await getAdapterForDb(db, adapter).executeAtomic([
     { sql: `INSERT INTO service_product_snapshots (id, product_id, order_id, name, description, price_kurus, currency, vat_display_mode, scope_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, params: [snapshotId, product.id, orderId, product.name, product.description, product.priceKurus, product.currency, product.vatDisplayMode, snapshotScope, now.getTime()] },
-    { sql: `INSERT INTO orders (id, order_code, customer_id, customer_code, customer_email_snapshot, status, fulfillment_status, match_status, total_amount_kurus, currency, shopier_checkout_url_used, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending_payment', 'awaiting_payment', 'unmatched', ?, ?, ?, ?, ?)`, params: [orderId, orderCode, params.customerId, params.customerCode, params.customerEmail.trim().toLowerCase(), product.priceKurus, product.currency, checkoutUrl, now.getTime(), now.getTime()] },
+    { sql: `INSERT INTO orders (id, order_code, customer_id, customer_code, customer_email_snapshot, status, fulfillment_status, match_status, total_amount_kurus, currency, request_idempotency_key, shopier_checkout_url_used, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending_payment', 'awaiting_payment', 'unmatched', ?, ?, ?, ?, ?, ?)`, params: [orderId, orderCode, params.customerId, params.customerCode, params.customerEmail.trim().toLowerCase(), product.priceKurus, product.currency, requestKey, checkoutUrl, now.getTime(), now.getTime()] },
     { sql: `INSERT INTO order_items (id, order_id, service_product_id, product_snapshot_id, quantity, unit_price_kurus, total_kurus, created_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?)`, params: [randomUUID(), orderId, product.id, snapshotId, product.priceKurus, product.priceKurus, now.getTime()] },
     { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, details_json, ip_hash, created_at) VALUES (?, NULL, 'customer', 'ORDER_CREATED', 'order', ?, 'success', ?, ?, ?, ?)`, params: [randomUUID(), orderId, `${orderCode} oluşturuldu (${product.name}, ${product.priceKurus} kuruş).`, JSON.stringify({ orderCode, customerCode: params.customerCode, productId: product.id, amountKurus: product.priceKurus }), params.request ? hashClientIp(params.request) : null, now.getTime()] },
-  ]);
+    ]);
+  } catch (error) {
+    if (requestKey) {
+      const raced = await getIdempotentOrderResult(db, requestKey, params.customerId, params.productId);
+      if (raced) return raced;
+    }
+    throw error;
+  }
 
   return {
     orderId,

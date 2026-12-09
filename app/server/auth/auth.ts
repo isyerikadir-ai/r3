@@ -20,6 +20,21 @@ export interface AuthConfigOptions {
 
 const DEFAULT_DEV_SECRET = "pok-local-dev-only-secret-change-in-production-32bytes";
 
+/** Known development secret is only available outside staging/production runtimes. */
+export function resolveAuthSecret(
+  configuredSecret = readServerSecret("BETTER_AUTH_SECRET"),
+  stage = readServerSecret("POK_STAGE"),
+): string {
+  const normalizedStage = (stage ?? "").trim().toLowerCase();
+  if (normalizedStage === "staging" || normalizedStage === "production") {
+    if (!configuredSecret || configuredSecret.trim().length < 32) {
+      throw new Error("BETTER_AUTH_SECRET yapılandırılmalıdır ve en az 32 karakter olmalıdır.");
+    }
+    return configuredSecret;
+  }
+  return configuredSecret || DEFAULT_DEV_SECRET;
+}
+
 export function resolveAuthBaseUrl(request?: Request): string {
   const configured = readServerSecret("BETTER_AUTH_URL");
   if (configured) {
@@ -40,9 +55,10 @@ export function createAuthInstance({
   adapter,
   emailProvider = getActiveRequestRuntime()?.emailProvider ?? getNodeLocalEmailProvider(),
   baseURL = resolveAuthBaseUrl(),
-  secret = readServerSecret("BETTER_AUTH_SECRET") || DEFAULT_DEV_SECRET,
+  secret,
   waitUntil = getActiveRequestRuntime()?.waitUntil,
 }: AuthConfigOptions) {
+  const authSecret = resolveAuthSecret(secret);
   const { db } = adapter;
   const isHttps = baseURL.startsWith("https://");
   const verificationExpiresInSec = 3600;
@@ -51,7 +67,7 @@ export function createAuthInstance({
     appName: "POK.COM.TR",
     baseURL,
     basePath: "/api/auth",
-    secret,
+    secret: authSecret,
     trustedOrigins: [
       baseURL,
       "https://pok.com.tr",

@@ -312,6 +312,7 @@ export const orders = sqliteTable(
     matchStatus: text("match_status").$type<PokOrderMatchStatus>().notNull().default("unmatched"),
     totalAmountKurus: integer("total_amount_kurus").notNull(),
     currency: text("currency").notNull().default("TRY"),
+    requestIdempotencyKey: text("request_idempotency_key"),
     shopierOrderId: text("shopier_order_id").unique(),
     shopierCheckoutUrlUsed: text("shopier_checkout_url_used"),
     checkoutRedirectedAt: integer("checkout_redirected_at", { mode: "timestamp_ms" }),
@@ -332,6 +333,7 @@ export const orders = sqliteTable(
   (table) => [
     index("idx_pok_orders_customer").on(table.customerId, table.createdAt),
     index("idx_pok_orders_status").on(table.status, table.matchStatus),
+    uniqueIndex("uq_orders_request_idempotency_key").on(table.requestIdempotencyKey),
   ],
 );
 

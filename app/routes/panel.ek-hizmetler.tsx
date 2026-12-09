@@ -39,7 +39,10 @@ export async function loader({ request }: LoaderFunctionArgs) {
       hasCheckoutUrl: Boolean(sanitizeShopierCheckoutUrl(p.shopierCheckoutUrl)),
     }));
 
-  return { products: buyable };
+  return {
+    products: buyable,
+    orderKeys: Object.fromEntries(buyable.map((product) => [product.id, crypto.randomUUID()])),
+  };
 }
 
 export async function action({ request }: ActionFunctionArgs) {
@@ -49,6 +52,10 @@ export async function action({ request }: ActionFunctionArgs) {
   const ctx = await requireCustomerContext(request);
   const formData = await request.formData();
   const productId = String(formData.get("productId") || "").trim();
+  const idempotencyKey = String(formData.get("idempotencyKey") || "").trim();
+  if (!/^[A-Za-z0-9._:-]{16,128}$/.test(idempotencyKey)) {
+    return { error: "Sipariş isteği anahtarı geçersiz. Sayfayı yenileyip tekrar deneyin." };
+  }
 
   const { adapter, db } = getLocalDatabase();
   try {
@@ -57,6 +64,7 @@ export async function action({ request }: ActionFunctionArgs) {
       customerCode: ctx.customer!.customerCode,
       customerEmail: ctx.user.email,
       productId,
+      idempotencyKey,
       request,
     });
     return redirect(`/panel/siparisler/${created.orderId}`);
@@ -66,7 +74,7 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function PanelEkHizmetlerPage() {
-  const { products } = useLoaderData<typeof loader>();
+  const { products, orderKeys } = useLoaderData<typeof loader>();
   const actionData = useActionData<{ error?: string }>();
   const navigation = useNavigation();
   const isSubmitting = navigation.state === "submitting";
@@ -134,6 +142,7 @@ export default function PanelEkHizmetlerPage() {
                   {ready ? (
                     <Form method="post">
                       <input type="hidden" name="productId" value={pkg.id} />
+                      <input type="hidden" name="idempotencyKey" value={orderKeys[pkg.id]} />
                       <Button type="submit" variant="primary" className="w-full" loading={isSubmitting}>
                         Sipariş Oluştur ve Ödemeye Geç
                       </Button>

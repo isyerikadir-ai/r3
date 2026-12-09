@@ -48,9 +48,7 @@ async function main() {
     console.log(
       JSON.stringify({
         ok: true,
-        userId: result.userId,
         created: result.created,
-        email,
       }),
     );
 

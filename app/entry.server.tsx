@@ -34,7 +34,10 @@ export default async function handleRequest(
       onError(error: unknown) {
         responseStatusCode = 500;
         if (shellRendered) {
-          console.error(error);
+          console.error(
+            "[POK SSR] Streaming render failed",
+            error instanceof Error ? error.name : "UnknownError",
+          );
         }
       },
     },

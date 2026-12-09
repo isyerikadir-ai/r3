@@ -319,6 +319,7 @@ describe("POK Aşama 5 — Shopier Entegrasyonu, Sipariş, Webhook Güvenliği v
         {
           productId: activePkgId,
           slug: "aylik-destek-120",
+          idempotencyKey: "route-checkout-request-00001",
           priceKurus: "10",
           totalAmountKurus: "1",
           status: "paid",
@@ -359,7 +360,11 @@ describe("POK Aşama 5 — Shopier Entegrasyonu, Sipariş, Webhook Güvenliği v
     const passiveAttempt = await paketlerAction({
       request: makePostRequest(
         "http://localhost:5173/paketler",
-        { productId: passivePkgId, slug: "pasif-paket" },
+        {
+          productId: passivePkgId,
+          slug: "pasif-paket",
+          idempotencyKey: "route-passive-package-request-001",
+        },
         cookieA,
       ),
       params: {},
@@ -371,7 +376,11 @@ describe("POK Aşama 5 — Shopier Entegrasyonu, Sipariş, Webhook Güvenliği v
     const noUrlAttempt = await paketlerAction({
       request: makePostRequest(
         "http://localhost:5173/paketler",
-        { productId: noUrlPkgId, slug: "link-yok-paket" },
+        {
+          productId: noUrlPkgId,
+          slug: "link-yok-paket",
+          idempotencyKey: "route-no-checkout-url-request-001",
+        },
         cookieA,
       ),
       params: {},
@@ -445,6 +454,45 @@ describe("POK Aşama 5 — Shopier Entegrasyonu, Sipariş, Webhook Güvenliği v
       customerEmail: "alici@example.com",
       productId: monthlyPkgId,
     });
+
+    // Repeated concurrent submits with the same request key return one durable order.
+    const requestKey = "checkout-request-2026-000001";
+    const [retryA, retryB] = await Promise.all([
+      createPokOrderForCustomer(db, adapter, {
+        customerId: buyerRow!.customers.id,
+        customerCode: buyerRow!.customers.customerCode,
+        customerEmail: "alici@example.com",
+        productId: monthlyPkgId,
+        idempotencyKey: requestKey,
+      }),
+      createPokOrderForCustomer(db, adapter, {
+        customerId: buyerRow!.customers.id,
+        customerCode: buyerRow!.customers.customerCode,
+        customerEmail: "alici@example.com",
+        productId: monthlyPkgId,
+        idempotencyKey: requestKey,
+      }),
+    ]);
+    expect(retryA.orderId).toBe(retryB.orderId);
+    expect(await db.select().from(orders)).toHaveLength(4);
+    await expect(
+      createPokOrderForCustomer(db, adapter, {
+        customerId: buyerRow!.customers.id,
+        customerCode: buyerRow!.customers.customerCode,
+        customerEmail: "alici@example.com",
+        productId: "different-product",
+        idempotencyKey: requestKey,
+      }),
+    ).rejects.toThrow("farklı bir hesap veya paket");
+    await expect(
+      createPokOrderForCustomer(db, adapter, {
+        customerId: buyerRow!.customers.id,
+        customerCode: buyerRow!.customers.customerCode,
+        customerEmail: "alici@example.com",
+        productId: monthlyPkgId,
+        idempotencyKey: "short",
+      }),
+    ).rejects.toThrow("anahtarı geçersiz");
 
     // 13. Tarayıcıdan ?status=success&paid=true gönderilmesi siparişi paid YAPAMAZ ve hak açmaz
     const startCheckoutUi = await panelOrderDetailAction({

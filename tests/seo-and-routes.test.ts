@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import routes from "~/routes";
 import { loader as sitemapLoader } from "~/routes/sitemap.xml";
 import { loader as robotsLoader } from "~/routes/robots.txt";
-import { PUBLIC_INDEXABLE_ROUTES } from "~/lib/seo";
+import { buildPageMeta, PUBLIC_INDEXABLE_ROUTES } from "~/lib/seo";
 
 describe("POK Aşama 2 Tasarım Tokenları, Sitemap, Robots ve Rota Bütünlüğü", () => {
   it("tokens.css içinde zorunlu siyah-sarı renk paleti tanımlıdır", () => {
@@ -47,5 +47,18 @@ describe("POK Aşama 2 Tasarım Tokenları, Sitemap, Robots ve Rota Bütünlüğ
     expect(txt).toContain("Disallow: /giris");
     expect(txt).toContain("Disallow: /kayit");
     expect(txt).toContain("Sitemap: https://pok.com.tr/sitemap.xml");
+  });
+
+  it("protected/auth metadata routes are noindex even without worker headers", () => {
+    for (const path of ["/panel", "/yonetim/musteriler", "/api/files/upload", "/giris", "/eposta-dogrula", "/destek-takip"]) {
+      expect(buildPageMeta({ title: "Kontrol", description: "Test", path })).toContainEqual({
+        name: "robots",
+        content: "noindex, nofollow",
+      });
+    }
+    expect(buildPageMeta({ title: "Ana Sayfa", description: "Public", path: "/" })).toContainEqual({
+      name: "robots",
+      content: "index, follow",
+    });
   });
 });

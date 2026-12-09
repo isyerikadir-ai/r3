@@ -13,6 +13,7 @@ import {
 import { R2PrivateStorageAdapter } from "~/server/services/privateFiles";
 import { PersistentAdapterRateLimiter } from "~/server/services/securityPorts";
 import { CloudflareTurnstileVerifier } from "~/server/services/turnstile";
+import { applyBaselineSecurityHeaders } from "~/server/services/security";
 
 import * as build from "virtual:react-router/server-build";
 
@@ -93,7 +94,7 @@ function buildPerRequestRuntime(env: WorkerEnv, ctx: ExecutionContext): RequestR
     // Worker modül kapsamında global Map kullanmaz; D1 `rate_limit_buckets` ile tüm isolate'lar arasında kalıcıdır.
     rateLimiter: new PersistentAdapterRateLimiter(adapter),
     secrets: {
-      POK_STAGE: env.POK_STAGE,
+      POK_STAGE: stage,
       BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET,
       BETTER_AUTH_URL: env.BETTER_AUTH_URL,
       TURNSTILE_SITE_KEY: env.TURNSTILE_SITE_KEY,
@@ -130,33 +131,7 @@ export default {
         return requestHandler(request, contextProvider);
       });
 
-      const headers = new Headers(response.headers);
-      if (!headers.has("X-Content-Type-Options")) {
-        headers.set("X-Content-Type-Options", "nosniff");
-      }
-      if (!headers.has("X-Frame-Options")) {
-        headers.set("X-Frame-Options", "SAMEORIGIN");
-      }
-      if (!headers.has("Referrer-Policy")) {
-        headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-      }
-      if (!headers.has("Permissions-Policy")) {
-        headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
-      }
-      const pathname = new URL(request.url).pathname;
-      if (
-        pathname.startsWith("/panel") ||
-        pathname.startsWith("/yonetim") ||
-        pathname.startsWith("/api/") ||
-        pathname === "/giris" ||
-        pathname === "/kayit" ||
-        pathname === "/sifremi-unuttum" ||
-        pathname === "/sifre-sifirla" ||
-        pathname === "/eposta-dogrula" ||
-        pathname === "/destek-takip"
-      ) {
-        headers.set("X-Robots-Tag", "noindex, nofollow");
-      }
+      const headers = applyBaselineSecurityHeaders(response.headers, request.url);
 
       return new Response(response.body, {
         status: response.status,
@@ -168,7 +143,10 @@ export default {
         "[POK WORKER] İşlenmeyen istek hatası:",
         error instanceof Error ? error.name : "UnknownError",
       );
-      return new Response("Sunucu tarafında geçici bir hata oluştu.", { status: 500 });
+      return new Response("Sunucu tarafında geçici bir hata oluştu.", {
+        status: 500,
+        headers: applyBaselineSecurityHeaders({ "Content-Type": "text/plain; charset=utf-8" }, request.url, { forceNoStore: true }),
+      });
     }
   },
 };
