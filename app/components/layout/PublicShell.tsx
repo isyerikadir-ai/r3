@@ -5,12 +5,12 @@ import { PUBLIC_NAV_LINKS } from "./navigationData";
 
 export function BrandLogo({ compact = false }: { compact?: boolean }) {
   return (
-    <Link to="/" className="inline-flex items-center gap-2.5 group focus:outline-none">
-      <span className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-[var(--color-primary)] text-[var(--color-primary-foreground)] font-extrabold text-sm tracking-tight">
+    <Link to="/" className="inline-flex items-center gap-2.5 group focus:outline-none shrink-0">
+      <span className="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-[var(--color-primary)] text-[var(--color-primary-foreground)] font-extrabold text-sm tracking-tight shrink-0">
         POK
       </span>
       {!compact && (
-        <span className="flex flex-col leading-none">
+        <span className="flex flex-col leading-none whitespace-nowrap">
           <span className="text-sm font-bold tracking-wide text-[var(--color-text)] group-hover:text-[var(--color-primary)] transition-colors">
             POK.COM.TR
           </span>
@@ -25,7 +25,7 @@ export function BrandLogo({ compact = false }: { compact?: boolean }) {
 
 export function Navigation({ mobile = false, onNavigate }: { mobile?: boolean; onNavigate?: () => void }) {
   return (
-    <nav aria-label="Ana menü" className={mobile ? "flex flex-col gap-1" : "hidden lg:flex items-center gap-1"}>
+    <nav aria-label="Ana menü" className={mobile ? "flex flex-col gap-1" : "hidden xl:flex items-center gap-1"}>
       {PUBLIC_NAV_LINKS.map((item) => (
         <NavLink
           key={item.to}
@@ -33,7 +33,7 @@ export function Navigation({ mobile = false, onNavigate }: { mobile?: boolean; o
           end={item.to === "/"}
           onClick={onNavigate}
           className={({ isActive }) =>
-            `px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+            `px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${
               isActive
                 ? "text-[var(--color-primary)] bg-[var(--color-surface-elevated)]"
                 : "text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface)]"
@@ -56,28 +56,28 @@ export function Header() {
         <BrandLogo />
         <Navigation />
 
-        <div className="hidden lg:flex items-center gap-2.5">
+        <div className="hidden xl:flex items-center gap-2 shrink-0">
           <Link
             to="/panel"
-            className="px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-primary)] border border-[var(--color-border)] hover:border-[var(--color-primary)] transition-colors"
+            className="px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap text-[var(--color-text-muted)] hover:text-[var(--color-primary)] border border-[var(--color-border)] hover:border-[var(--color-primary)] transition-colors"
           >
             Panel (Demo)
           </Link>
           <Link
             to="/yonetim"
-            className="px-3 py-1.5 rounded-lg text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-primary)] border border-[var(--color-border)] hover:border-[var(--color-primary)] transition-colors"
+            className="px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap text-[var(--color-text-muted)] hover:text-[var(--color-primary)] border border-[var(--color-border)] hover:border-[var(--color-primary)] transition-colors"
           >
             Yönetim (Demo)
           </Link>
           <Link
             to="/giris"
-            className="px-3.5 py-2 rounded-lg text-sm font-medium text-[var(--color-text)] hover:text-[var(--color-primary)] transition-colors"
+            className="px-3.5 py-2 rounded-lg text-sm font-medium whitespace-nowrap text-[var(--color-text)] hover:text-[var(--color-primary)] transition-colors"
           >
             Giriş Yap
           </Link>
           <Link
             to="/kayit"
-            className="px-4 py-2 rounded-lg text-sm font-semibold bg-[var(--color-primary)] text-[var(--color-primary-foreground)] hover:bg-[var(--color-primary-hover)] transition-colors"
+            className="px-4 py-2 rounded-lg text-sm font-semibold whitespace-nowrap bg-[var(--color-primary)] text-[var(--color-primary-foreground)] hover:bg-[var(--color-primary-hover)] transition-colors"
           >
             Kayıt Ol
           </Link>
@@ -88,14 +88,14 @@ export function Header() {
           onClick={() => setMobileOpen((prev) => !prev)}
           aria-label={mobileOpen ? "Menüyü kapat" : "Menüyü aç"}
           aria-expanded={mobileOpen}
-          className="lg:hidden p-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] cursor-pointer"
+          className="xl:hidden p-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] cursor-pointer"
         >
           {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
         </button>
       </div>
 
       {mobileOpen && (
-        <div className="lg:hidden border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-4 space-y-4">
+        <div className="xl:hidden border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-4 space-y-4">
           <Navigation mobile onNavigate={() => setMobileOpen(false)} />
           <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[var(--color-border)]">
             <Link

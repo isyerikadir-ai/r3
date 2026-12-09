@@ -1,11 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { Alert, Badge, Button, Card, EmptyState, LoadingState, ToastProvider } from "~/components/ui";
 import { CUSTOMER_MENU_ITEMS, ADMIN_MENU_ITEMS } from "~/components/layout";
 import { buildPageMeta } from "~/lib/seo";
 import { formatCurrencyTry, formatDateTimeIstanbul } from "~/lib/format";
-import { MOCK_PACKAGES } from "~/data/mock/pokData";
+import {
+  MOCK_FAQS,
+  MOCK_PACKAGES,
+  MOCK_PORTFOLIO,
+  PACKAGE_CATEGORIES,
+  PORTFOLIO_CATEGORIES,
+} from "~/data/mock/pokData";
+import PortfoyPage from "~/routes/portfoy";
+import PaketlerPage from "~/routes/paketler";
+import SssPage from "~/routes/sss";
 
 describe("POK Siyah-Sarı Tasarım Sistemi ve Ortak Bileşenler", () => {
   it("Button, Badge, Alert, Card, LoadingState ve EmptyState bileşenlerini doğru render eder", () => {
@@ -36,13 +45,14 @@ describe("POK Siyah-Sarı Tasarım Sistemi ve Ortak Bileşenler", () => {
     expect(ADMIN_MENU_ITEMS).toHaveLength(21);
   });
 
-  it("SEO meta yardımcısı herkese açık sayfalar için canonical ve index, paneller için noindex üretir", () => {
+  it("SEO meta yardımcısı Open Graph, Twitter Card, canonical ve noindex üretir", () => {
     const publicMeta = buildPageMeta({
       title: "Hizmetler",
       description: "Açıklama",
       path: "/hizmetler",
     });
     expect(publicMeta).toContainEqual({ name: "robots", content: "index, follow" });
+    expect(publicMeta).toContainEqual({ name: "twitter:card", content: "summary_large_image" });
     expect(publicMeta).toContainEqual({
       tagName: "link",
       rel: "canonical",
@@ -58,12 +68,41 @@ describe("POK Siyah-Sarı Tasarım Sistemi ve Ortak Bileşenler", () => {
     expect(panelMeta).toContainEqual({ name: "robots", content: "noindex, nofollow" });
   });
 
-  it("Sabit fiyat uydurmaz ve TR para/tarih biçimlendirmesini doğru yapar", () => {
+  it("Sabit fiyat uydurmaz; 4 paket kategorisi, 5 portföy kategorisi ve 15 SSS sorusu içerir", () => {
+    expect(PACKAGE_CATEGORIES).toHaveLength(4);
+    expect(PORTFOLIO_CATEGORIES).toEqual(["Tümü", "Kurumsal", "Kişisel", "Portföy", "Blog", "Diğer"]);
+    expect(MOCK_FAQS).toHaveLength(15);
     for (const pkg of MOCK_PACKAGES) {
       expect(pkg.priceKurus).toBeNull();
+      expect(pkg.included.length).toBeGreaterThan(0);
+      expect(pkg.excluded.length).toBeGreaterThan(0);
+    }
+    for (const item of MOCK_PORTFOLIO) {
+      expect(item.isConcept).toBe(true);
     }
     expect(formatCurrencyTry(null)).toBe("Yönetici tarafından belirlenecek");
     expect(formatCurrencyTry(150000)).toContain("1.500,00");
     expect(formatDateTimeIstanbul("2026-12-10T18:00:00Z")).toContain("21:00");
+  });
+
+  it("Portföy, Paketler ve SSS sayfalarındaki kategori filtreleri etkileşimli çalışır", () => {
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <PortfoyPage />
+          <PaketlerPage />
+          <SssPage />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Blog" }));
+    expect(screen.getByText(/Teknik Yayın & Bilgi Merkezi Blog Konsepti/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Ek Destek Hizmetleri" }));
+    expect(screen.getByText(/Ek Uzaktan Destek \(30 Dakika\)/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /AnyDesk ile nasıl destek alırım\?/i }));
+    expect(screen.getByText(/Müşteri onayı olmadan bağlantı kurulmaz/i)).toBeInTheDocument();
   });
 });

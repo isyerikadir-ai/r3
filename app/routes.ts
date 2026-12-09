@@ -15,6 +15,8 @@ export default [
   route("kayit", "routes/kayit.tsx"),
   route("giris", "routes/giris.tsx"),
   route("yasal/:slug", "routes/yasal.tsx"),
+  route("sitemap.xml", "routes/sitemap.xml.ts"),
+  route("robots.txt", "routes/robots.txt.ts"),
 
   // Müşteri Paneli (noindex — 14 menü)
   layout("routes/panel.layout.tsx", [
