@@ -88,18 +88,31 @@ describe("POK Siyah-Sarı Tasarım Sistemi ve Ortak Bileşenler", () => {
     expect(formatDateTimeIstanbul("2026-12-10T18:00:00Z")).toContain("21:00");
   });
 
-  it("Portföy, Paketler ve SSS sayfalarındaki kategori filtreleri etkileşimli çalışır", () => {
-    render(
-      <MemoryRouter>
-        <ToastProvider>
-          <PortfoyPage />
-          <PaketlerPage />
-          <SssPage />
-        </ToastProvider>
-      </MemoryRouter>,
+  it("Portföy, Paketler ve SSS sayfalarındaki kategori filtreleri etkileşimli çalışır", async () => {
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/",
+          element: (
+            <ToastProvider>
+              <PortfoyPage />
+              <PaketlerPage />
+              <SssPage />
+            </ToastProvider>
+          ),
+          loader: () => ({
+            dbProducts: [],
+            preselectedSlug: null,
+            isAuthenticated: false,
+          }),
+          HydrateFallback: () => null,
+        },
+      ],
+      { initialEntries: ["/"] },
     );
+    render(<RouterProvider router={router} />);
 
-    fireEvent.click(screen.getByRole("tab", { name: "Blog" }));
+    fireEvent.click(await screen.findByRole("tab", { name: "Blog" }));
     expect(screen.getByText(/Teknik Yayın & Bilgi Merkezi Blog Konsepti/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "Ek Destek Hizmetleri" }));

@@ -51,9 +51,10 @@ export default function YonetimOverviewPage() {
         ))}
       </div>
 
-      <Alert variant="info" title="Shopier, Destek Talepleri ve Randevu Modülleri Hazırlık Durumunda">
-        Tüm sayılar kalıcı veritabanından canlı alınmaktadır. Gerçek satış/ödeme tutarı veya randevu
-        sayısı Shopier ve Destek aşamaları (Aşama 5–6) tamamlandığında eklenecektir.
+      <Alert variant="info" title="Shopier Sipariş &amp; İnceleme Aktif · Destek/Randevu Aşama 6&apos;da">
+        Tüm sayılar kalıcı veritabanından canlı alınmaktadır. Siparişler ve Shopier doğrulama
+        kuyruğu aktif edilmiştir; destek talepleri, WhatsApp ve randevu modülleri Aşama 6&apos;da
+        bağlanacaktır.
       </Alert>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

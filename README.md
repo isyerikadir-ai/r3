@@ -2,9 +2,9 @@
 
 Bu depo, **POK.COM.TR** platformunun teknik şartnamelerini, mimari karar kayıtlarını (ADR) ve React Router v8 + TypeScript + Tailwind CSS v4 tabanlı yerel uygulamasını içerir.
 
-## Mevcut Durum: Aşama 4 (Gerçek Yönetici Paneli ve Veritabanı Yönetimi)
+## Mevcut Durum: Aşama 5 (Shopier Entegrasyonu ve Gerçek Sipariş Akışı)
 
-> **Not:** Cloudflare (Workers, D1, R2, Email Sending, Turnstile, DNS), gerçek Shopier ödeme akışı ve WhatsApp API entegrasyonu plan doğrultusunda sonraki aşamalarda bağlanacaktır. Aşama 4 ile birlikte veritabanı erişim katmanı `IDatabaseAdapter` portunun arkasına ayrılmış (`better-sqlite3` yalnızca yerel adaptörde izole edilmiştir), 32 tablolu D1 uyumlu şema + eklemeli migration (`drizzle/0001_cooing_ben_parker.sql`) oluşturulmuş ve rol kontrollü gerçek Yönetici Paneli (`/yonetim/*`) devreye alınmıştır.
+> **Not:** Cloudflare (Workers, D1, R2, Email Sending, Turnstile, DNS) ve WhatsApp/Randevu/AnyDesk sayaç modülleri plan doğrultusunda Aşama 6–7'de bağlanacaktır. Aşama 5 ile birlikte **35 tablolu şema (`drizzle/0002_cool_jane_foster.sql`), sunucu fiyat hesaplamalı sipariş akışı (`orders`, `order_items`), `Shopier-Signature` HMAC-SHA256 webhook doğrulaması (`shopier_webhook_events`), Shopier REST API teyidi ve belirsiz siparişler için yönetici inceleme kuyruğu** eklenmiştir. Resmî Shopier entegrasyon sınırları için [SHOPIER_INTEGRATION_DECISION.md](docs/integrations/SHOPIER_INTEGRATION_DECISION.md) dosyasına bakın.
 
 ## Yerel Geliştirme ve Doğrulama Komutları
 
@@ -39,7 +39,7 @@ npm run build
 
 - `app/styles/tokens.css` & `app/app.css` — Siyah-sarı (`#0B0B0B`, `#171717`, `#222222`, `#FFD400`) tasarım tokenları
 - `app/server/db/` & `drizzle/` — `IDatabaseAdapter` portu, izole yerel adaptör (`app/server/db/adapters/localSqlite.ts`), 32 tablolu D1 uyumlu Drizzle şeması ve eklemeli SQL migration dosyaları (`0000_...`, `0001_...`)
-- `app/server/repositories/` — Müşteri, paket/fiyat snapshot, web tasarım projesi, sistem ayarları ve dashboard/audit repository katmanı
+- `app/server/repositories/` — Müşteri, paket/fiyat snapshot, sipariş/Shopier doğrulama, web tasarım projesi, sistem ayarları ve dashboard/audit repository katmanı
 - `app/server/auth/` & `app/server/services/` — Better Auth yapılandırması, tekil RBAC otoritesi (`rbac.ts`), kontrollü admin bootstrap (`adminSeed.ts`), `EmailService`, atomik `M-100001` üretici ve güvenlik yardımcıları
 - `app/components/ui/` — Ortak tasarım sistemi bileşenleri
 - `app/components/layout/` — `Header`, `Navigation`, `Footer`, `PublicLayout`, `ResponsiveSidebar`, `DashboardLayout`

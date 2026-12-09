@@ -24,6 +24,7 @@ export interface UpsertServiceProductInput {
   extraMinutesAmount: number | null;
   isActive: boolean;
   shopierProductRef?: string | null;
+  shopierCheckoutUrl?: string | null;
   includedFeatures: string[];
   excludedFeatures: string[];
 }
@@ -112,6 +113,7 @@ export async function createServiceProduct(
     extraMinutesAmount: input.extraMinutesAmount,
     isActive: input.isActive,
     shopierProductRef: input.shopierProductRef?.trim() || null,
+    shopierCheckoutUrl: input.shopierCheckoutUrl?.trim() || null,
     createdAt: now,
     updatedAt: now,
   });
@@ -161,6 +163,7 @@ export async function updateServiceProduct(
       extraMinutesAmount: input.extraMinutesAmount,
       isActive: input.isActive,
       shopierProductRef: input.shopierProductRef?.trim() || null,
+      shopierCheckoutUrl: input.shopierCheckoutUrl?.trim() || null,
       updatedAt: new Date(),
     })
     .where(eq(serviceProducts.id, productId));

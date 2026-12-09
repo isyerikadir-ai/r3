@@ -11,6 +11,7 @@ import {
   listServiceProductsWithDetails,
   updateServiceProduct,
 } from "~/server/repositories/packageRepository";
+import { parseDecimalMoneyToKurus, sanitizeShopierCheckoutUrl } from "~/server/services/shopier";
 import { assertSameOrigin } from "~/server/services/security";
 
 export function meta() {
@@ -40,10 +41,9 @@ function parseOptionalInt(val: FormDataEntryValue | null): number | null {
 }
 
 function parsePriceKurus(val: FormDataEntryValue | null): number | null {
-  const s = String(val ?? "").trim().replace(",", ".");
+  const s = String(val ?? "").trim();
   if (!s) return null;
-  const tl = Number(s);
-  return Number.isFinite(tl) && tl >= 0 ? Math.round(tl * 100) : null;
+  return parseDecimalMoneyToKurus(s);
 }
 
 export async function action({ request }: ActionFunctionArgs) {
@@ -53,12 +53,24 @@ export async function action({ request }: ActionFunctionArgs) {
   const intent = String(formData.get("intent") || "");
   const { db } = getLocalDatabase();
 
+  const rawPrice = String(formData.get("priceTl") ?? "").trim();
+  const parsedPrice = parsePriceKurus(rawPrice);
+  if (rawPrice && parsedPrice === null) {
+    return { error: "Fiyat alanı geçerli bir TL tutarı olmalıdır (örn: 9500 veya 9500.50)." };
+  }
+
+  const rawCheckoutUrl = String(formData.get("shopierCheckoutUrl") ?? "").trim();
+  const validCheckoutUrl = rawCheckoutUrl ? sanitizeShopierCheckoutUrl(rawCheckoutUrl) : null;
+  if (rawCheckoutUrl && !validCheckoutUrl) {
+    return { error: "Shopier ürün bağlantısı geçerli bir https:// URL'si olmalıdır." };
+  }
+
   const input = {
     categoryId: String(formData.get("categoryId") || ""),
     slug: String(formData.get("slug") || ""),
     name: String(formData.get("name") || ""),
     description: String(formData.get("description") || ""),
-    priceKurus: parsePriceKurus(formData.get("priceTl")),
+    priceKurus: parsedPrice,
     currency: String(formData.get("currency") || "TRY"),
     vatDisplayMode: String(formData.get("vatDisplayMode") || "excluded_note"),
     revisionLimit: parseOptionalInt(formData.get("revisionLimit")),
@@ -67,6 +79,7 @@ export async function action({ request }: ActionFunctionArgs) {
     extraMinutesAmount: parseOptionalInt(formData.get("extraMinutesAmount")),
     isActive: formData.get("isActive") === "on",
     shopierProductRef: String(formData.get("shopierProductRef") || ""),
+    shopierCheckoutUrl: validCheckoutUrl,
     includedFeatures: String(formData.get("includedFeatures") || "").split("\n"),
     excludedFeatures: String(formData.get("excludedFeatures") || "").split("\n"),
   };
@@ -140,7 +153,13 @@ export default function YonetimPaketlerPage() {
                 { value: "included", label: "KDV Dahil" },
               ]}
             />
-            <Input id="np-shopier" name="shopierProductRef" label="Shopier Ürün Referansı" placeholder="İleride eklenecek" />
+            <Input id="np-shopier" name="shopierProductRef" label="Shopier Ürün ID" placeholder="Örn: 12345678" />
+            <Input
+              id="np-shopier-url"
+              name="shopierCheckoutUrl"
+              label="Shopier Ödeme / Ürün URL'si (https://)"
+              placeholder="https://www.shopier.com/..."
+            />
             <Input id="np-rev" name="revisionLimit" type="number" label="Revizyon Sayısı" />
             <Input id="np-page" name="pageLimit" type="number" label="Sayfa Limiti" />
             <Input id="np-min" name="supportMinutes" type="number" label="Aylık Destek Dakikası" />
@@ -209,8 +228,14 @@ export default function YonetimPaketlerPage() {
             <Input
               id="ed-shopier"
               name="shopierProductRef"
-              label="Shopier Ürün Ref"
+              label="Shopier Ürün ID"
               defaultValue={editing.shopierProductRef ?? ""}
+            />
+            <Input
+              id="ed-shopier-url"
+              name="shopierCheckoutUrl"
+              label="Shopier Ödeme / Ürün URL'si (https://)"
+              defaultValue={editing.shopierCheckoutUrl ?? ""}
             />
             <Textarea id="ed-desc" name="description" label="Açıklama" defaultValue={editing.description} required />
             <Textarea

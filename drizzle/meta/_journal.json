@@ -15,6 +15,13 @@
       "when": 1796812470553,
       "tag": "0001_cooing_ben_parker",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796813670279,
+      "tag": "0002_cool_jane_foster",
+      "breakpoints": true
     }
   ]
 }

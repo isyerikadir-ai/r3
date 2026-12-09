@@ -1,9 +1,43 @@
-import { Link, useOutletContext } from "react-router";
+import { and, eq } from "drizzle-orm";
+import { Link, useLoaderData, useOutletContext, type LoaderFunctionArgs } from "react-router";
 import { Calendar, Clock, CreditCard, Globe, Headphones, Shield, User } from "lucide-react";
 import { Alert, Badge, Card, CardBody, CardHeader } from "~/components/ui";
-import { formatDateTimeIstanbul } from "~/lib/format";
+import { ORDER_STATUS_LABELS } from "~/lib/domainLabels";
+import { formatCurrencyTry, formatDateTimeIstanbul } from "~/lib/format";
 import { buildPageMeta } from "~/lib/seo";
-import type { AuthenticatedContext } from "~/server/auth/session";
+import { requireCustomerContext, type AuthenticatedContext } from "~/server/auth/session";
+import { getLocalDatabase } from "~/server/db/client";
+import { projects, supportEntitlements } from "~/server/db/schema";
+import { getCustomerOrders } from "~/server/repositories/orderRepository";
+
+export async function loader({ request }: LoaderFunctionArgs) {
+  const ctx = await requireCustomerContext(request);
+  const { db } = getLocalDatabase();
+  const [custOrders, custEntitlements, custProjects] = await Promise.all([
+    getCustomerOrders(db, ctx.customer!.id),
+    db
+      .select()
+      .from(supportEntitlements)
+      .where(
+        and(
+          eq(supportEntitlements.customerId, ctx.customer!.id),
+          eq(supportEntitlements.status, "active"),
+        ),
+      ),
+    db.select().from(projects).where(eq(projects.customerId, ctx.customer!.id)),
+  ]);
+
+  const totalMinutes = custEntitlements.reduce((s, e) => s + e.totalMinutes, 0);
+  const usedMinutes = custEntitlements.reduce((s, e) => s + e.usedMinutes, 0);
+
+  return {
+    orderCount: custOrders.length,
+    latestOrder: custOrders[0] ?? null,
+    remainingMinutes: Math.max(0, totalMinutes - usedMinutes),
+    totalMinutes,
+    projectCount: custProjects.length,
+  };
+}
 
 export function meta() {
   return buildPageMeta({
@@ -16,6 +50,7 @@ export function meta() {
 
 export default function PanelOverviewPage() {
   const ctx = useOutletContext<AuthenticatedContext>();
+  const summary = useLoaderData<typeof loader>();
   const customerCode = ctx.customer?.customerCode ?? "Atanıyor";
   const registeredAt = formatDateTimeIstanbul(new Date(ctx.user.createdAt).toISOString());
 
@@ -59,21 +94,24 @@ export default function PanelOverviewPage() {
         <Card>
           <CardBody className="space-y-1">
             <div className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
-              <span>Destek &amp; Ödeme Modülleri</span>
+              <span>Sipariş &amp; Destek Hakkı</span>
               <Clock className="w-4 h-4 text-[var(--color-primary)]" />
             </div>
-            <div className="text-sm font-semibold pt-1">Hazırlık Aşamasında</div>
+            <div className="text-sm font-semibold pt-1">
+              {summary.orderCount} Sipariş · {summary.remainingMinutes} dk Hak
+            </div>
             <div className="text-xs text-[var(--color-text-muted)]">
-              Aşama 5–6 entegrasyonu bekleniyor
+              {summary.latestOrder
+                ? `Son: ${summary.latestOrder.orderCode} (${ORDER_STATUS_LABELS[summary.latestOrder.status]})`
+                : "Henüz doğrulanmış sipariş yok"}
             </div>
           </CardBody>
         </Card>
       </div>
 
-      <Alert variant="info" title="Üyelik ve Hesap Sistemi Aktif">
-        Müşteri hesabınız kalıcı veritabanı ve sunucu oturumuyla korunmaktadır. Sipariş, Shopier
-        ödeme, web proje briefi, randevu ve 120 dakika destek takibi sonraki aşamalarda bu panele
-        bağlanacaktır (sahte sipariş/dakika verisi gösterilmez).
+      <Alert variant="info" title="Üyelik ve Shopier Sipariş Sistemi Aktif">
+        Sipariş oluşturma, Shopier ödeme doğrulama, destek hakkı tanımlama ve proje takibi veritabanı
+        üzerinden çalışmaktadır. Destek talep ve randevu modülleri Aşama 6&apos;da açılacaktır.
       </Alert>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -118,10 +156,17 @@ export default function PanelOverviewPage() {
             </Link>
             <Link
               to="/panel/siparisler"
-              className="flex items-center gap-2.5 p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] text-[var(--color-text-muted)]"
+              className="flex items-center justify-between gap-2.5 p-3 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-primary)] bg-[var(--color-surface-elevated)]"
             >
-              <CreditCard className="w-4 h-4" />
-              <span>Siparişler ve Ödemeler (Aşama 5&apos;te açılacak)</span>
+              <span className="flex items-center gap-2.5">
+                <CreditCard className="w-4 h-4 text-[var(--color-primary)]" />
+                <span>Siparişlerim &amp; Shopier Ödeme Takibi ({summary.orderCount})</span>
+              </span>
+              {summary.latestOrder && (
+                <Badge variant="brand">
+                  {formatCurrencyTry(summary.latestOrder.totalAmountKurus)}
+                </Badge>
+              )}
             </Link>
             <Link
               to="/panel/destek"

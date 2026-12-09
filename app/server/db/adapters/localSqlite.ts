@@ -65,6 +65,12 @@ function seedBaseRows(sqlite: Database.Database) {
        VALUES ('customer', 'M-', 100000, ?)`,
     )
     .run(now);
+  sqlite
+    .prepare(
+      `INSERT OR IGNORE INTO customer_sequences (key, prefix, current_val, updated_at)
+       VALUES ('order', 'ORD-', 0, ?)`,
+    )
+    .run(now);
 
   const insertCategory = sqlite.prepare(`
     INSERT OR IGNORE INTO service_categories (id, slug, name, description, sort_order, is_active, created_at, updated_at)
@@ -177,6 +183,27 @@ export class LocalSqliteAdapter implements IDatabaseAdapter {
     });
 
     return tx.immediate(userId);
+  }
+
+  async assignNextOrderCode(): Promise<string> {
+    const tx = this.sqlite.transaction(() => {
+      const now = Date.now();
+      const year = new Date(now).getUTCFullYear();
+      const updated = this.sqlite
+        .prepare(
+          `UPDATE customer_sequences
+           SET current_val = current_val + 1, updated_at = ?
+           WHERE key = 'order'
+           RETURNING prefix, current_val`,
+        )
+        .get(now) as { prefix: string; current_val: number } | undefined;
+
+      if (!updated) {
+        throw new Error("Sipariş sıra sayacı bulunamadı.");
+      }
+      return `${updated.prefix}${year}-${String(updated.current_val).padStart(6, "0")}`;
+    });
+    return tx.immediate();
   }
 
   async storeEmailVerificationTokenHash(

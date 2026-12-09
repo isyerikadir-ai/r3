@@ -5,21 +5,13 @@ import { buildPageMeta } from "~/lib/seo";
 import { requireManagementContext } from "~/server/auth/session";
 
 const STAGE_MAPPING: Record<string, { stage: string; description: string }> = {
-  "/yonetim/siparisler": {
-    stage: "Aşama 5 (Shopier ve Sipariş)",
-    description: "Gerçek Shopier sipariş doğrulama ve snapshot kayıtları Aşama 5'te etkinleştirilecektir.",
-  },
-  "/yonetim/shopier-odemeleri": {
-    stage: "Aşama 5 (Shopier ve Ödeme)",
-    description: "Shopier ödeme bildirimleri ve imza doğrulama akışı Aşama 5'te bağlanacaktır.",
-  },
   "/yonetim/briefler": {
-    stage: "Aşama 5–6 (Proje Akışı)",
+    stage: "Aşama 6 (Proje Brief Akışı)",
     description: "Müşteri brief formları ve onay akışı ilgili modül veritabanı tablolarına (project_briefs) bağlı olarak açılacaktır.",
   },
   "/yonetim/revizyonlar": {
-    stage: "Aşama 5–6 (Revizyon Yönetimi)",
-    description: "Revizyon kota takibi veritabanı tablosu (revisions) hazırlanmıştır; müşteri sipariş akışıyla birlikte açılacaktır.",
+    stage: "Aşama 6 (Revizyon Yönetimi)",
+    description: "Revizyon kota takibi veritabanı tablosu (revisions) hazırlanmıştır; müşteri proje etkileşimi ile açılacaktır.",
   },
   "/yonetim/destek-talepleri": {
     stage: "Aşama 6 (Destek Sistemi)",
@@ -46,12 +38,8 @@ const STAGE_MAPPING: Record<string, { stage: string; description: string }> = {
     description: "Ek hizmet tanımlarını Hizmet & Paket Yönetimi (/yonetim/destek-paketleri) ekranından oluşturabilirsiniz.",
   },
   "/yonetim/abonelikler": {
-    stage: "Aşama 5–6 (Abonelik ve Haklar)",
-    description: "Aylık yenileme ve entitlement takibi (subscriptions, support_entitlements) ödeme entegrasyonuyla birlikte açılacaktır.",
-  },
-  "/yonetim/iptal-iadeler": {
-    stage: "Aşama 5 (İade ve İptal)",
-    description: "Shopier sipariş iptal/iade akışı Aşama 5'te etkinleştirilecektir.",
+    stage: "Aşama 6 (Abonelik ve Haklar)",
+    description: "Aylık destek dönemi takibi Aşama 6'da randevu ve 120 dakika sayacıyla genişletilecektir (otomatik kart çekimi yoktur).",
   },
   "/yonetim/dosyalar": {
     stage: "Aşama 7 (Cloudflare R2)",

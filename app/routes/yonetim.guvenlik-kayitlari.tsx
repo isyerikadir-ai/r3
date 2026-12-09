@@ -161,7 +161,7 @@ export default function YonetimAuditLogsPage() {
                     key: "outcome",
                     header: "Sonuç",
                     render: (r) => (
-                      <Badge variant={r.outcome === "failure" ? "danger" : "success"}>
+                      <Badge variant={r.outcome === "failed" || r.outcome === "denied" ? "danger" : "success"}>
                         {r.outcome}
                       </Badge>
                     ),

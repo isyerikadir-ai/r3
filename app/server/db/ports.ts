@@ -14,6 +14,7 @@ export interface IDatabaseAdapter {
   readonly driver: "local-sqlite" | "cloudflare-d1";
   readonly location: string;
   assignCustomerCode(userId: string): Promise<string>;
+  assignNextOrderCode(): Promise<string>;
   storeEmailVerificationTokenHash(
     rawToken: string,
     userId: string,

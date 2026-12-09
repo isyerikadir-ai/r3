@@ -235,6 +235,7 @@ export const serviceProducts = sqliteTable(
     extraMinutesAmount: integer("extra_minutes_amount"),
     isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
     shopierProductRef: text("shopier_product_ref"),
+    shopierCheckoutUrl: text("shopier_checkout_url"),
     sortOrder: integer("sort_order").notNull().default(0),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
@@ -279,6 +280,84 @@ export const serviceProductSnapshots = sqliteTable(
   (table) => [index("idx_snapshot_order").on(table.orderId)],
 );
 
+export type PokOrderStatus =
+  | "pending_payment"
+  | "awaiting_verification"
+  | "paid"
+  | "payment_failed"
+  | "cancelled"
+  | "review_required"
+  | "refund_pending"
+  | "partially_refunded"
+  | "refunded";
+
+export type PokOrderMatchStatus =
+  | "unmatched"
+  | "auto_matched"
+  | "review_required"
+  | "manual_matched";
+
+export const orders = sqliteTable(
+  "orders",
+  {
+    id: text("id").primaryKey(),
+    orderCode: text("order_code").notNull().unique(),
+    customerId: text("customer_id")
+      .notNull()
+      .references(() => customers.id, { onDelete: "restrict" }),
+    customerCode: text("customer_code").notNull(),
+    customerEmailSnapshot: text("customer_email_snapshot").notNull(),
+    status: text("status").$type<PokOrderStatus>().notNull().default("pending_payment"),
+    fulfillmentStatus: text("fulfillment_status").notNull().default("awaiting_payment"),
+    matchStatus: text("match_status").$type<PokOrderMatchStatus>().notNull().default("unmatched"),
+    totalAmountKurus: integer("total_amount_kurus").notNull(),
+    currency: text("currency").notNull().default("TRY"),
+    shopierOrderId: text("shopier_order_id").unique(),
+    shopierCheckoutUrlUsed: text("shopier_checkout_url_used"),
+    checkoutRedirectedAt: integer("checkout_redirected_at", { mode: "timestamp_ms" }),
+    paidAt: integer("paid_at", { mode: "timestamp_ms" }),
+    reviewReason: text("review_reason"),
+    reviewEvidenceRef: text("review_evidence_ref"),
+    reviewedByUserId: text("reviewed_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    reviewedAt: integer("reviewed_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [
+    index("idx_pok_orders_customer").on(table.customerId, table.createdAt),
+    index("idx_pok_orders_status").on(table.status, table.matchStatus),
+  ],
+);
+
+export const orderItems = sqliteTable(
+  "order_items",
+  {
+    id: text("id").primaryKey(),
+    orderId: text("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    serviceProductId: text("service_product_id").references(() => serviceProducts.id, {
+      onDelete: "set null",
+    }),
+    productSnapshotId: text("product_snapshot_id")
+      .notNull()
+      .references(() => serviceProductSnapshots.id, { onDelete: "restrict" }),
+    quantity: integer("quantity").notNull().default(1),
+    unitPriceKurus: integer("unit_price_kurus").notNull(),
+    totalKurus: integer("total_kurus").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+  },
+  (table) => [index("idx_order_items_order").on(table.orderId)],
+);
+
 export const shopierOrders = sqliteTable(
   "shopier_orders",
   {
@@ -287,10 +366,13 @@ export const shopierOrders = sqliteTable(
     customerId: text("customer_id")
       .notNull()
       .references(() => customers.id, { onDelete: "restrict" }),
+    pokOrderId: text("pok_order_id").references(() => orders.id, { onDelete: "set null" }),
     productSnapshotId: text("product_snapshot_id")
       .notNull()
       .references(() => serviceProductSnapshots.id, { onDelete: "restrict" }),
     shopierOrderId: text("shopier_order_id").unique(),
+    buyerEmail: text("buyer_email"),
+    buyerNote: text("buyer_note"),
     amountKurus: integer("amount_kurus"),
     currency: text("currency").notNull().default("TRY"),
     paymentStatus: text("payment_status").notNull().default("pending"),
@@ -303,6 +385,31 @@ export const shopierOrders = sqliteTable(
   (table) => [index("idx_orders_customer").on(table.customerId, table.createdAt)],
 );
 
+export const shopierWebhookEvents = sqliteTable(
+  "shopier_webhook_events",
+  {
+    id: text("id").primaryKey(),
+    deliveryKey: text("delivery_key").notNull().unique(),
+    eventType: text("event_type").notNull(),
+    shopierOrderId: text("shopier_order_id"),
+    shopierRefundId: text("shopier_refund_id"),
+    pokOrderId: text("pok_order_id").references(() => orders.id, { onDelete: "set null" }),
+    signatureValid: integer("signature_valid", { mode: "boolean" }).notNull(),
+    processingStatus: text("processing_status").notNull(),
+    errorReason: text("error_reason"),
+    retryCount: integer("retry_count").notNull().default(0),
+    sanitizedSummaryJson: text("sanitized_summary_json"),
+    receivedAt: integer("received_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
+    processedAt: integer("processed_at", { mode: "timestamp_ms" }),
+  },
+  (table) => [
+    index("idx_webhook_events_shopier_order").on(table.shopierOrderId, table.eventType),
+    index("idx_webhook_events_status").on(table.processingStatus, table.receivedAt),
+  ],
+);
+
 export const payments = sqliteTable(
   "payments",
   {
@@ -310,13 +417,20 @@ export const payments = sqliteTable(
     orderId: text("order_id")
       .notNull()
       .references(() => shopierOrders.id, { onDelete: "restrict" }),
+    pokOrderId: text("pok_order_id").references(() => orders.id, { onDelete: "set null" }),
     provider: text("provider").notNull().default("shopier"),
     providerPaymentId: text("provider_payment_id").unique(),
+    shopierOrderId: text("shopier_order_id"),
     idempotencyKey: text("idempotency_key").notNull().unique(),
     amountKurus: integer("amount_kurus").notNull(),
     currency: text("currency").notNull().default("TRY"),
+    verificationMethod: text("verification_method").notNull().default("webhook_hmac_and_api"),
     status: text("status").notNull(),
+    detailsJson: text("details_json"),
     verifiedAt: integer("verified_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
   },
   (table) => [index("idx_payments_order").on(table.orderId)],
 );
@@ -331,8 +445,13 @@ export const refunds = sqliteTable(
     orderId: text("order_id")
       .notNull()
       .references(() => shopierOrders.id, { onDelete: "restrict" }),
+    pokOrderId: text("pok_order_id").references(() => orders.id, { onDelete: "set null" }),
+    shopierRefundId: text("shopier_refund_id").unique(),
+    shopierOrderId: text("shopier_order_id"),
     amountKurus: integer("amount_kurus").notNull(),
+    currency: text("currency").notNull().default("TRY"),
     reason: text("reason").notNull(),
+    shopierStatus: text("shopier_status"),
     status: text("status").notNull().default("requested"),
     processedBy: text("processed_by").references(() => users.id, { onDelete: "set null" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
@@ -353,6 +472,7 @@ export const projects = sqliteTable(
       .references(() => customers.id, { onDelete: "restrict" }),
     customerCode: text("customer_code").notNull(),
     orderId: text("order_id").references(() => shopierOrders.id, { onDelete: "set null" }),
+    pokOrderId: text("pok_order_id").references(() => orders.id, { onDelete: "set null" }),
     title: text("title").notNull(),
     status: text("status").$type<ProjectStatus>().notNull().default("brief_pending"),
     notes: text("notes"),
@@ -510,6 +630,7 @@ export const supportEntitlements = sqliteTable(
       .references(() => customers.id, { onDelete: "restrict" }),
     subscriptionId: text("subscription_id").references(() => subscriptions.id, { onDelete: "set null" }),
     orderId: text("order_id").references(() => shopierOrders.id, { onDelete: "set null" }),
+    pokOrderId: text("pok_order_id").references(() => orders.id, { onDelete: "set null" }),
     totalMinutes: integer("total_minutes").notNull(),
     usedMinutes: integer("used_minutes").notNull().default(0),
     validFromUtc: integer("valid_from_utc", { mode: "timestamp_ms" }).notNull(),
