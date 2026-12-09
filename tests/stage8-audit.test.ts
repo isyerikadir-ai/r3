@@ -14,11 +14,12 @@ import { ensureInitialAdminAccount } from "~/server/auth/adminSeed";
 import { resetAuthCacheForTests } from "~/server/auth/auth";
 import { LocalSqliteAdapter } from "~/server/db/adapters/localSqlite";
 import { createDatabaseBundle, getLocalDatabase, resetLocalDatabaseForTests } from "~/server/db/client";
-import { customers, projectBriefs, revisions, users } from "~/server/db/schema";
+import { customers, projectBriefs, revisions, serviceProductSnapshots, shopierOrders, users } from "~/server/db/schema";
 import {
   createProjectRecord,
   listBriefsForStaff,
   listRevisionsForStaff,
+  requestCustomerProjectRevision,
   updateRevisionByStaff,
 } from "~/server/repositories/projectRepository";
 import { createPublicInquiry } from "~/server/repositories/supportRepository";
@@ -211,8 +212,32 @@ describe("POK Aşama 8 — Kapsamlı Kalite, Güvenlik, Yedekleme, Brief/Revizyo
       .innerJoin(users, eq(customers.userId, users.id))
       .where(eq(users.email, "brief1@example.com"));
 
+    const legacyOrderId = crypto.randomUUID();
+    const legacySnapshotId = crypto.randomUUID();
+    await db.insert(serviceProductSnapshots).values({
+      id: legacySnapshotId,
+      productId: null,
+      orderId: legacyOrderId,
+      name: "Aşama 9 test paketi",
+      description: "Yalnızca test fixture.",
+      priceKurus: 1000,
+      currency: "TRY",
+      vatDisplayMode: "included",
+      scopeJson: JSON.stringify({ revisionLimit: null }),
+    });
+    await db.insert(shopierOrders).values({
+      id: legacyOrderId,
+      orderCode: `T-${legacyOrderId.slice(0, 8)}`,
+      customerId: cust1!.customers.id,
+      productSnapshotId: legacySnapshotId,
+      amountKurus: 1000,
+      currency: "TRY",
+      paymentStatus: "paid",
+      fulfillmentStatus: "fulfilled",
+    });
     const createdProj = await createProjectRecord(db, {
       customerId: cust1!.customers.id,
+      orderId: legacyOrderId,
       title: "Kurumsal Tanıtım Web Sitesi",
       actorUserId: admin.userId,
       actorRole: "admin",
@@ -298,6 +323,41 @@ describe("POK Aşama 8 — Kapsamlı Kalite, Güvenlik, Yedekleme, Brief/Revizyo
     const [updatedRev] = await db.select().from(revisions);
     expect(updatedRev?.status).toBe("completed");
     expect(await db.select().from(projectBriefs)).toHaveLength(1);
+
+    const withoutOrder = await createProjectRecord(db, {
+      customerId: cust1!.customers.id,
+      title: "Snapshot olmayan proje",
+      actorUserId: admin.userId,
+      actorRole: "admin",
+    });
+    await expect(requestCustomerProjectRevision(db, {
+      projectId: withoutOrder.projectId,
+      customerId: cust1!.customers.id,
+      userId: admin.userId,
+      requestNotes: "Revizyon talebi için yeterli açıklama.",
+    })).rejects.toThrow(/snapshot/i);
+
+    const limitedOrderId = crypto.randomUUID();
+    const limitedSnapshotId = crypto.randomUUID();
+    await db.insert(serviceProductSnapshots).values({
+      id: limitedSnapshotId, productId: null, orderId: limitedOrderId, name: "Sınırlı test paketi",
+      description: "Test fixture", priceKurus: 1000, currency: "TRY", vatDisplayMode: "included",
+      scopeJson: JSON.stringify({ revisionLimit: 1 }),
+    });
+    await db.insert(shopierOrders).values({
+      id: limitedOrderId, orderCode: `T-${limitedOrderId.slice(0, 8)}`, customerId: cust1!.customers.id,
+      productSnapshotId: limitedSnapshotId, amountKurus: 1000, currency: "TRY", paymentStatus: "paid", fulfillmentStatus: "fulfilled",
+    });
+    const limitedProject = await createProjectRecord(db, {
+      customerId: cust1!.customers.id, orderId: limitedOrderId, title: "Sınır testi", status: "reviewing",
+      actorUserId: admin.userId, actorRole: "admin",
+    });
+    const concurrentRequests = await Promise.allSettled([1, 2].map(() => requestCustomerProjectRevision(db, {
+      projectId: limitedProject.projectId, customerId: cust1!.customers.id, userId: admin.userId,
+      requestNotes: "Eşzamanlı revizyon isteği açıklaması.",
+    })));
+    expect(concurrentRequests.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(await db.select().from(revisions).where(eq(revisions.projectId, limitedProject.projectId))).toHaveLength(1);
   });
 
   it("4. Şifre sıfırlama, misafir talep takip hız sınırlaması ve robots/sitemap SEO kuralları", async () => {

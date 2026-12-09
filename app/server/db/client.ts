@@ -1,4 +1,4 @@
-import type { AppDatabase, IDatabaseAdapter } from "./ports";
+import { getRegisteredDbAdapter, type AppDatabase, type IDatabaseAdapter } from "./ports";
 import {
   createNodeLocalDatabaseBundle,
   getNodeLocalDatabase,
@@ -6,7 +6,12 @@ import {
 } from "~/server/runtime/localFallback";
 import { getActiveRequestRuntime } from "~/server/runtime/requestContext";
 
-export type { AppDatabase, IDatabaseAdapter } from "./ports";
+export type {
+  AppDatabase,
+  AtomicExecutionOptions,
+  AtomicSqlStep,
+  IDatabaseAdapter,
+} from "./ports";
 
 export interface DatabaseBundle {
   adapter: IDatabaseAdapter;
@@ -40,4 +45,8 @@ export function getLocalDatabase(): DatabaseBundle {
 
 export function resetLocalDatabaseForTests() {
   resetNodeLocalDatabaseForTests();
+}
+
+export function getAdapterForDb(db: AppDatabase, explicitAdapter?: IDatabaseAdapter): IDatabaseAdapter {
+  return explicitAdapter ?? getRegisteredDbAdapter(db) ?? getLocalDatabase().adapter;
 }

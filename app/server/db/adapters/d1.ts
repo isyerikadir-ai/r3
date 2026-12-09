@@ -1,4 +1,5 @@
 import { drizzle } from "drizzle-orm/d1";
+import { registerDbAdapter } from "~/server/db/ports";
 import { buildBaseSeedStatements } from "~/server/db/baseSeed";
 import type {
   BookAppointmentAtomicInput,
@@ -7,6 +8,8 @@ import type {
   CancelAppointmentAtomicResult,
   DeductSupportMinutesInput,
   DeductSupportMinutesResult,
+  AtomicExecutionOptions,
+  AtomicSqlStep,
   IDatabaseAdapter,
   TokenConsumeStatus,
 } from "~/server/db/ports";
@@ -51,6 +54,24 @@ export class D1DatabaseAdapter implements IDatabaseAdapter {
     this.d1 = d1;
     this.location = location;
     this.db = drizzle(d1, { schema }) as unknown as IDatabaseAdapter["db"];
+    registerDbAdapter(this.db, this);
+  }
+
+  async executeAtomic(steps: AtomicSqlStep[], options?: AtomicExecutionOptions): Promise<void> {
+    if (options?.injectFailureAtStep !== undefined) {
+      throw new Error("Failure injection is only available for local SQLite.");
+    }
+    const statements: D1PreparedStatement[] = [];
+    for (const step of steps) {
+      statements.push(this.d1.prepare(step.sql).bind(...step.params));
+      if (step.minChanges !== undefined && step.minChanges > 0) {
+        // D1 batch rolls back the whole unit when the following NOT NULL assertion fails.
+        statements.push(this.d1.prepare(
+          `INSERT INTO project_status_history (id, project_id, to_status, created_at) SELECT NULL, NULL, NULL, NULL WHERE changes() < ?`,
+        ).bind(step.minChanges));
+      }
+    }
+    await this.d1.batch(statements);
   }
 
   /**
@@ -570,6 +591,20 @@ export class D1DatabaseAdapter implements IDatabaseAdapter {
           )
           .bind(input.minutesToDeduct, input.sessionId),
       );
+    }
+
+    if (input.sessionId && input.completeSession) {
+      const settlement = input.completeSession;
+      stmts.push(this.d1.prepare(
+        `UPDATE support_sessions SET status = 'completed', ended_at_utc = ?, paused_at_utc = NULL, paused_total_sec = ?, active_minutes = ?, resolution_summary = COALESCE(?, resolution_summary) WHERE id = ? AND status <> 'completed'`,
+      ).bind(settlement.endedAtUtcMs, settlement.pausedTotalSec, settlement.activeMinutes, settlement.resolutionSummary ?? null, input.sessionId));
+      // D1 batch is atomic: fail the batch if the session was already completed or disappeared.
+      stmts.push(this.d1.prepare(
+        `INSERT INTO project_status_history (id, project_id, to_status, created_at) SELECT NULL, NULL, NULL, NULL WHERE changes() = 0`,
+      ));
+      stmts.push(this.d1.prepare(
+        `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, ip_hash, created_at) VALUES (?, ?, ?, 'SUPPORT_SESSION_COMPLETED', 'support_session', ?, 'success', ?, ?, ?)`,
+      ).bind(settlement.auditLogId ?? crypto.randomUUID(), settlement.auditActorUserId ?? null, settlement.auditActorRole ?? null, input.sessionId, settlement.auditDescription ?? "Destek oturumu tamamlandı.", settlement.auditIpHash ?? null, settlement.endedAtUtcMs));
     }
 
     try {

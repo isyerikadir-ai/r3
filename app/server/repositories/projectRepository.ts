@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, count, desc, eq, inArray, like, or } from "drizzle-orm";
 import { PROJECT_STATUS_LABELS } from "~/lib/domainLabels";
 import type { AppDatabase } from "~/server/db/ports";
+import { getAdapterForDb } from "~/server/db/client";
 import {
   customers,
   notifications,
@@ -14,14 +15,45 @@ import {
   serviceCategories,
   serviceProducts,
   serviceProductSnapshots,
+  shopierOrders,
   subscriptions,
   users,
   type AppRoleCode,
   type ProjectStatus,
 } from "~/server/db/schema";
-import { recordAuditLog } from "~/server/services/security";
+import { hashClientIp } from "~/server/services/security";
 
 export { PROJECT_STATUS_LABELS };
+
+const PROJECT_TRANSITIONS: Record<ProjectStatus, readonly ProjectStatus[]> = {
+  brief_pending: ["reviewing", "designing", "cancelled"], reviewing: ["designing", "revision_pending", "cancelled"],
+  designing: ["preview_ready", "revision_pending", "approval_pending", "cancelled"], preview_ready: ["revision_pending", "approval_pending", "cancelled"],
+  revision_pending: ["revision_in_progress", "preview_ready", "cancelled"], revision_in_progress: ["preview_ready", "cancelled"],
+  approval_pending: ["revision_pending", "published", "cancelled"], published: ["delivered", "revision_pending", "cancelled"],
+  delivered: [], cancelled: [],
+};
+
+function assertProjectTransition(from: ProjectStatus, to: ProjectStatus) {
+  if (from !== to && !PROJECT_TRANSITIONS[from].includes(to)) throw new Error(`Geçersiz proje durum geçişi: ${from} -> ${to}.`);
+}
+
+function auditSql(id: string, actor: string | null, role: string, action: string, target: string, description: string, request?: Request) {
+  return { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, ip_hash, created_at) VALUES (?, ?, ?, ?, 'project', ?, 'success', ?, ?, ?)`, params: [id, actor, role, action, target, description, request ? hashClientIp(request) : null, Date.now()] };
+}
+
+export function parseRevisionLimitFromSnapshot(scopeJson: string): number | null {
+  let value: unknown;
+  try { value = JSON.parse(scopeJson); } catch { throw new Error("Sipariş snapshot'ı okunamadı; yönetici incelemesi gerekiyor."); }
+  if (!value || typeof value !== "object" || Array.isArray(value) || !Object.prototype.hasOwnProperty.call(value, "revisionLimit")) {
+    throw new Error("Sipariş snapshot'ında revizyon sınırı bulunamadı; yönetici incelemesi gerekiyor.");
+  }
+  const limit = (value as { revisionLimit: unknown }).revisionLimit;
+  if (limit === null) return null;
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 0) {
+    throw new Error("Sipariş snapshot'ındaki revizyon sınırı geçersiz; yönetici incelemesi gerekiyor.");
+  }
+  return limit;
+}
 
 export async function listProjects(
   db: AppDatabase,
@@ -72,39 +104,11 @@ export async function createProjectRecord(
   const initialStatus = params.status ?? "brief_pending";
   const now = new Date();
 
-  await db.insert(projects).values({
-    id: projectId,
-    projectCode,
-    customerId: cust.id,
-    customerCode: cust.customerCode,
-    orderId: params.orderId ?? null,
-    title: params.title.trim(),
-    status: initialStatus,
-    notes: params.notes?.trim() || null,
-    deliveredAt: initialStatus === "delivered" ? now : null,
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  await db.insert(projectStatusHistory).values({
-    id: randomUUID(),
-    projectId,
-    fromStatus: null,
-    toStatus: initialStatus,
-    changedByUserId: params.actorUserId,
-    note: params.notes?.trim() || "Proje kaydı oluşturuldu",
-    createdAt: now,
-  });
-
-  await recordAuditLog(db, {
-    actorUserId: params.actorUserId,
-    actorRole: params.actorRole,
-    action: "PROJECT_CREATED",
-    targetType: "project",
-    targetId: projectId,
-    description: `${projectCode} (${cust.customerCode}) oluşturuldu.`,
-    request: params.request,
-  });
+  await getAdapterForDb(db).executeAtomic([
+    { sql: `INSERT INTO projects (id, project_code, customer_id, customer_code, order_id, title, status, notes, delivered_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, params: [projectId, projectCode, cust.id, cust.customerCode, params.orderId ?? null, params.title.trim(), initialStatus, params.notes?.trim() || null, initialStatus === "delivered" ? now.getTime() : null, now.getTime(), now.getTime()] },
+    { sql: `INSERT INTO project_status_history (id, project_id, from_status, to_status, changed_by_user_id, note, created_at) VALUES (?, ?, NULL, ?, ?, ?, ?)`, params: [randomUUID(), projectId, initialStatus, params.actorUserId, params.notes?.trim() || "Proje kaydı oluşturuldu", now.getTime()] },
+    auditSql(randomUUID(), params.actorUserId, params.actorRole, "PROJECT_CREATED", projectId, `${projectCode} (${cust.customerCode}) oluşturuldu.`, params.request),
+  ]);
 
   return { projectId, projectCode };
 }
@@ -126,37 +130,15 @@ export async function updateProjectStatus(
     .where(eq(projects.id, params.projectId))
     .limit(1);
   if (!existing) throw new Error("Proje bulunamadı.");
+  if (params.actorRole !== "admin" && params.actorRole !== "support") throw new Error("Proje durumu değiştirme yetkiniz yok.");
+  assertProjectTransition(existing.status, params.toStatus);
 
   const now = new Date();
-  await db
-    .update(projects)
-    .set({
-      status: params.toStatus,
-      deliveredAt: params.toStatus === "delivered" ? existing.deliveredAt ?? now : existing.deliveredAt,
-      updatedAt: now,
-    })
-    .where(eq(projects.id, params.projectId));
-
-  await db.insert(projectStatusHistory).values({
-    id: randomUUID(),
-    projectId: existing.id,
-    fromStatus: existing.status,
-    toStatus: params.toStatus,
-    changedByUserId: params.actorUserId,
-    note: params.note?.trim() || null,
-    createdAt: now,
-  });
-
-  await recordAuditLog(db, {
-    actorUserId: params.actorUserId,
-    actorRole: params.actorRole,
-    action: "PROJECT_STATUS_CHANGED",
-    targetType: "project",
-    targetId: existing.id,
-    description: `${existing.projectCode}: '${existing.status}' -> '${params.toStatus}'`,
-    details: { fromStatus: existing.status, toStatus: params.toStatus },
-    request: params.request,
-  });
+  await getAdapterForDb(db).executeAtomic([
+    { sql: `UPDATE projects SET status = ?, delivered_at = CASE WHEN ? = 'delivered' THEN COALESCE(delivered_at, ?) ELSE delivered_at END, updated_at = ? WHERE id = ? AND status = ?`, params: [params.toStatus, params.toStatus, now.getTime(), now.getTime(), existing.id, existing.status], minChanges: 1, conflictMessage: "Proje durumu eşzamanlı olarak değişti." },
+    { sql: `INSERT INTO project_status_history (id, project_id, from_status, to_status, changed_by_user_id, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, params: [randomUUID(), existing.id, existing.status, params.toStatus, params.actorUserId, params.note?.trim() || null, now.getTime()] },
+    auditSql(randomUUID(), params.actorUserId, params.actorRole, "PROJECT_STATUS_CHANGED", existing.id, `${existing.projectCode}: '${existing.status}' -> '${params.toStatus}'`, params.request),
+  ]);
 }
 
 export async function getProjectHistory(db: AppDatabase, projectId: string) {
@@ -252,52 +234,16 @@ export async function submitCustomerProjectBrief(db: AppDatabase, input: Project
     .limit(1);
 
   const now = new Date();
-  if (existing) {
-    await db
-      .update(projectBriefs)
-      .set({
-        siteName,
-        sector: sector || null,
-        briefJson: JSON.stringify(briefPayload),
-        submittedAt: now,
-      })
-      .where(eq(projectBriefs.id, existing.id));
-  } else {
-    await db.insert(projectBriefs).values({
-      id: randomUUID(),
-      projectId: proj.id,
-      siteName,
-      sector: sector || null,
-      briefJson: JSON.stringify(briefPayload),
-      submittedAt: now,
-    });
-  }
-
-  if (proj.status === "brief_pending") {
-    await db
-      .update(projects)
-      .set({ status: "reviewing", updatedAt: now })
-      .where(eq(projects.id, proj.id));
-    await db.insert(projectStatusHistory).values({
-      id: randomUUID(),
-      projectId: proj.id,
-      fromStatus: "brief_pending",
-      toStatus: "reviewing",
-      changedByUserId: input.userId,
-      note: "Müşteri tasarım briefi gönderdi.",
-      createdAt: now,
-    });
-  }
-
-  await recordAuditLog(db, {
-    actorUserId: input.userId,
-    actorRole: "customer",
-    action: "PROJECT_BRIEF_SUBMITTED",
-    targetType: "project",
-    targetId: proj.id,
-    description: `${proj.projectCode} için tasarım briefi kaydedildi.`,
-    request: input.request,
-  });
+  await getAdapterForDb(db).executeAtomic([
+    existing
+      ? { sql: `UPDATE project_briefs SET site_name = ?, sector = ?, brief_json = ?, submitted_at = ? WHERE id = ?`, params: [siteName, sector || null, JSON.stringify(briefPayload), now.getTime(), existing.id], minChanges: 1 }
+      : { sql: `INSERT INTO project_briefs (id, project_id, site_name, sector, brief_json, submitted_at) VALUES (?, ?, ?, ?, ?, ?)`, params: [randomUUID(), proj.id, siteName, sector || null, JSON.stringify(briefPayload), now.getTime()] },
+    ...(proj.status === "brief_pending" ? [
+      { sql: `UPDATE projects SET status = 'reviewing', updated_at = ? WHERE id = ? AND customer_id = ? AND status = 'brief_pending'`, params: [now.getTime(), proj.id, input.customerId], minChanges: 1 },
+      { sql: `INSERT INTO project_status_history (id, project_id, from_status, to_status, changed_by_user_id, note, created_at) VALUES (?, ?, 'brief_pending', 'reviewing', ?, 'Müşteri tasarım briefi gönderdi.', ?)`, params: [randomUUID(), proj.id, input.userId, now.getTime()] },
+    ] : []),
+    auditSql(randomUUID(), input.userId, "customer", "PROJECT_BRIEF_SUBMITTED", proj.id, `${proj.projectCode} için tasarım briefi kaydedildi.`, input.request),
+  ]);
 }
 
 export async function requestCustomerProjectRevision(
@@ -325,82 +271,35 @@ export async function requestCustomerProjectRevision(
     throw new Error("Revizyon talebi açıklaması en az 10 karakter olmalıdır.");
   }
 
-  const existingRevs = await db
-    .select()
-    .from(revisions)
-    .where(eq(revisions.projectId, proj.id));
-
-  // Sipariş snapshot'ında revizyon hakkı tanımlıysa sınırı kontrol et
+  let snapshotId: string | null = null;
   if (proj.pokOrderId) {
-    const items = await db
-      .select()
-      .from(orderItems)
-      .where(eq(orderItems.orderId, proj.pokOrderId))
-      .limit(1);
-    if (items[0]) {
-      const [snap] = await db
-        .select()
-        .from(serviceProductSnapshots)
-        .where(eq(serviceProductSnapshots.id, items[0].productSnapshotId))
-        .limit(1);
-      if (snap?.scopeJson) {
-        try {
-          const scope = JSON.parse(snap.scopeJson) as { revisionLimit?: number | null };
-          if (
-            typeof scope.revisionLimit === "number" &&
-            scope.revisionLimit > 0 &&
-            existingRevs.length >= scope.revisionLimit
-          ) {
-            throw new Error(
-              `Bu pakete tanımlı revizyon hakkınız (${scope.revisionLimit}) dolmuştur.`,
-            );
-          }
-        } catch (err) {
-          if (err instanceof Error && err.message.includes("revizyon hakkınız")) throw err;
-        }
-      }
-    }
+    const items = await db.select().from(orderItems).where(eq(orderItems.orderId, proj.pokOrderId)).limit(1);
+    snapshotId = items[0]?.productSnapshotId ?? null;
+  } else if (proj.orderId) {
+    const [legacyOrder] = await db.select().from(shopierOrders).where(eq(shopierOrders.id, proj.orderId)).limit(1);
+    snapshotId = legacyOrder?.productSnapshotId ?? null;
   }
-
-  const nextNo = existingRevs.reduce((max, r) => Math.max(max, r.revisionNo), 0) + 1;
+  if (!snapshotId) throw new Error("Revizyon hakkını doğrulayacak sipariş snapshot'ı bulunamadı; yönetici incelemesi gerekiyor.");
+  const [snap] = await db.select().from(serviceProductSnapshots).where(eq(serviceProductSnapshots.id, snapshotId)).limit(1);
+  if (!snap?.scopeJson) throw new Error("Sipariş snapshot'ı eksik; yönetici incelemesi gerekiyor.");
+  const limit = parseRevisionLimitFromSnapshot(snap.scopeJson);
+  const existingRevs = await db.select().from(revisions).where(eq(revisions.projectId, proj.id));
+  if (limit === 0 || (typeof limit === "number" && existingRevs.length >= limit)) {
+    throw new Error(`Bu pakete tanımlı revizyon hakkınız (${limit}) dolmuştur.`);
+  }
   const now = new Date();
   const revId = randomUUID();
 
-  await db.insert(revisions).values({
-    id: revId,
-    projectId: proj.id,
-    revisionNo: nextNo,
-    requestNotes: notes,
-    status: "requested",
-    createdAt: now,
-  });
-
-  await db
-    .update(projects)
-    .set({ status: "revision_pending", updatedAt: now })
-    .where(eq(projects.id, proj.id));
-
-  await db.insert(projectStatusHistory).values({
-    id: randomUUID(),
-    projectId: proj.id,
-    fromStatus: proj.status,
-    toStatus: "revision_pending",
-    changedByUserId: params.userId,
-    note: `Müşteri ${nextNo}. revizyon talebini iletti.`,
-    createdAt: now,
-  });
-
-  await recordAuditLog(db, {
-    actorUserId: params.userId,
-    actorRole: "customer",
-    action: "PROJECT_REVISION_REQUESTED",
-    targetType: "revision",
-    targetId: revId,
-    description: `${proj.projectCode} #${nextNo} revizyon talebi oluşturuldu.`,
-    request: params.request,
-  });
-
-  return { revisionId: revId, revisionNo: nextNo };
+  assertProjectTransition(proj.status, "revision_pending");
+  await getAdapterForDb(db).executeAtomic([
+    { sql: `INSERT INTO revisions (id, project_id, revision_no, request_notes, status, created_at) SELECT ?, ?, COALESCE(MAX(revision_no), 0) + 1, ?, 'requested', ? FROM revisions WHERE project_id = ? HAVING ? IS NULL OR COUNT(*) < ?`, params: [revId, proj.id, notes, now.getTime(), proj.id, limit ?? null, limit ?? null], minChanges: 1, conflictMessage: "Revizyon hakkı doldu veya eşzamanlı başka bir talep işlendi." },
+    { sql: `UPDATE projects SET status = 'revision_pending', updated_at = ? WHERE id = ? AND customer_id = ? AND status = ?`, params: [now.getTime(), proj.id, params.customerId, proj.status], minChanges: 1, conflictMessage: "Proje durumu eşzamanlı olarak değişti." },
+    { sql: `INSERT INTO project_status_history (id, project_id, from_status, to_status, changed_by_user_id, note, created_at) VALUES (?, ?, ?, 'revision_pending', ?, ?, ?)`, params: [randomUUID(), proj.id, proj.status, params.userId, `Müşteri revizyon talebi iletti.`, now.getTime()] },
+    auditSql(randomUUID(), params.userId, "customer", "PROJECT_REVISION_REQUESTED", proj.id, `${proj.projectCode} revizyon talebi oluşturuldu.`, params.request),
+  ]);
+  const [createdRevision] = await db.select().from(revisions).where(eq(revisions.id, revId)).limit(1);
+  if (!createdRevision) throw new Error("Revizyon kaydı atomik işlem sonrası okunamadı.");
+  return { revisionId: revId, revisionNo: createdRevision.revisionNo };
 }
 
 export async function listBriefsForStaff(db: AppDatabase) {
@@ -447,26 +346,25 @@ export async function updateRevisionByStaff(
     .where(eq(revisions.id, params.revisionId))
     .limit(1);
   if (!rev) throw new Error("Revizyon kaydı bulunamadı.");
+  if (params.actorRole !== "admin" && params.actorRole !== "support") throw new Error("Revizyon yönetme yetkiniz yok.");
 
   const now = new Date();
-  await db
-    .update(revisions)
-    .set({
-      status: params.status,
-      responseNotes: params.responseNotes?.trim() || null,
-      completedAt: params.status === "completed" ? now : rev.completedAt,
-    })
-    .where(eq(revisions.id, rev.id));
-
-  await recordAuditLog(db, {
-    actorUserId: params.actorUserId,
-    actorRole: params.actorRole,
-    action: "PROJECT_REVISION_UPDATED",
-    targetType: "revision",
-    targetId: rev.id,
-    description: `Revizyon #${rev.revisionNo} durumu '${params.status}' olarak güncellendi.`,
-    request: params.request,
-  });
+  const [project] = await db.select().from(projects).where(eq(projects.id, rev.projectId)).limit(1);
+  if (!project) throw new Error("Revizyon projesi bulunamadı.");
+  const nextProjectStatus: ProjectStatus | null = params.status === "in_progress"
+    ? "revision_in_progress"
+    : params.status === "completed"
+      ? "preview_ready"
+      : null;
+  if (nextProjectStatus) assertProjectTransition(project.status, nextProjectStatus);
+  await getAdapterForDb(db).executeAtomic([
+    { sql: `UPDATE revisions SET status = ?, response_notes = ?, completed_at = CASE WHEN ? = 'completed' THEN COALESCE(completed_at, ?) ELSE completed_at END WHERE id = ?`, params: [params.status, params.responseNotes?.trim() || null, params.status, now.getTime(), rev.id], minChanges: 1 },
+    ...(nextProjectStatus ? [
+      { sql: `UPDATE projects SET status = ?, updated_at = ? WHERE id = ? AND status = ?`, params: [nextProjectStatus, now.getTime(), project.id, project.status], minChanges: 1 },
+      { sql: `INSERT INTO project_status_history (id, project_id, from_status, to_status, changed_by_user_id, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, params: [randomUUID(), project.id, project.status, nextProjectStatus, params.actorUserId, `Revizyon #${rev.revisionNo} ${params.status}.`, now.getTime()] },
+    ] : []),
+    { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, ip_hash, created_at) VALUES (?, ?, ?, 'PROJECT_REVISION_UPDATED', 'revision', ?, 'success', ?, ?, ?)`, params: [randomUUID(), params.actorUserId, params.actorRole, rev.id, `Revizyon #${rev.revisionNo} durumu '${params.status}' olarak güncellendi.`, params.request ? hashClientIp(params.request) : null, now.getTime()] },
+  ]);
 }
 
 export async function listSubscriptionsForStaff(db: AppDatabase) {

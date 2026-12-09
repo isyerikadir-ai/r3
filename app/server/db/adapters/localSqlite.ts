@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { migrate } from "drizzle-orm/better-sqlite3/migrator";
+import { registerDbAdapter } from "~/server/db/ports";
 import type {
   BookAppointmentAtomicInput,
   BookAppointmentAtomicResult,
@@ -12,6 +13,8 @@ import type {
   DeductSupportMinutesInput,
   DeductSupportMinutesResult,
   IDatabaseAdapter,
+  AtomicExecutionOptions,
+  AtomicSqlStep,
   TokenConsumeStatus,
 } from "~/server/db/ports";
 import { buildBaseSeedStatements } from "~/server/db/baseSeed";
@@ -60,6 +63,7 @@ export class LocalSqliteAdapter implements IDatabaseAdapter {
     migrate(drizzleDb, { migrationsFolder: MIGRATIONS_FOLDER });
     seedBaseRows(this.sqlite);
     this.db = drizzleDb as unknown as IDatabaseAdapter["db"];
+    registerDbAdapter(this.db, this);
   }
 
   async assignCustomerCode(userId: string): Promise<string> {
@@ -102,6 +106,19 @@ export class LocalSqliteAdapter implements IDatabaseAdapter {
     });
 
     return tx.immediate(userId);
+  }
+
+  async executeAtomic(steps: AtomicSqlStep[], options?: AtomicExecutionOptions): Promise<void> {
+    const tx = this.sqlite.transaction(() => {
+      steps.forEach((step, index) => {
+        if (options?.injectFailureAtStep === index) throw new Error("Injected atomic failure");
+        const result = this.sqlite.prepare(step.sql).run(...step.params as never[]);
+        if (step.minChanges !== undefined && result.changes < step.minChanges) {
+          throw new Error(step.conflictMessage ?? "Atomik işlem önkoşulu sağlanmadı.");
+        }
+      });
+    });
+    tx.immediate();
   }
 
   async assignNextOrderCode(): Promise<string> {
@@ -487,6 +504,17 @@ export class LocalSqliteAdapter implements IDatabaseAdapter {
                WHERE id = ?`,
             )
             .run(req.minutesToDeduct, req.sessionId);
+        }
+
+        if (req.sessionId && req.completeSession) {
+          const settlement = req.completeSession;
+          const update = this.sqlite.prepare(
+            `UPDATE support_sessions SET status = 'completed', ended_at_utc = ?, paused_at_utc = NULL, paused_total_sec = ?, active_minutes = ?, resolution_summary = COALESCE(?, resolution_summary) WHERE id = ? AND status <> 'completed'`,
+          ).run(settlement.endedAtUtcMs, settlement.pausedTotalSec, settlement.activeMinutes, settlement.resolutionSummary ?? null, req.sessionId);
+          if (update.changes !== 1) throw new Error("Destek oturumu daha önce tamamlanmış veya bulunamadı.");
+          this.sqlite.prepare(
+            `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, ip_hash, created_at) VALUES (?, ?, ?, 'SUPPORT_SESSION_COMPLETED', 'support_session', ?, 'success', ?, ?, ?)`,
+          ).run(settlement.auditLogId ?? randomUUID(), settlement.auditActorUserId ?? null, settlement.auditActorRole ?? null, req.sessionId, settlement.auditDescription ?? "Destek oturumu tamamlandı.", settlement.auditIpHash ?? null, settlement.endedAtUtcMs);
         }
 
         return { ok: true, deducted: req.minutesToDeduct, duplicate: false };

@@ -1,7 +1,7 @@
 export interface OutgoingEmail {
   to: string;
   subject: string;
-  templateKey: "email_verification" | "password_reset" | "email_change";
+  templateKey: "email_verification" | "password_reset" | "email_change" | "support_update";
   actionUrl: string;
   html: string;
   text: string;

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import type { AppDatabase, IDatabaseAdapter } from "~/server/db/ports";
+import { getAdapterForDb } from "~/server/db/client";
 import {
   customers,
   subscriptions,
@@ -12,7 +13,7 @@ import {
   type AppRoleCode,
 } from "~/server/db/schema";
 import { getSystemSettings } from "~/server/repositories/settingsRepository";
-import { recordAuditLog } from "~/server/services/security";
+import { hashClientIp, recordAuditLog } from "~/server/services/security";
 
 export async function getCustomerSupportBalance(db: AppDatabase, customerId: string) {
   const now = new Date();
@@ -104,44 +105,11 @@ export async function grantSupportEntitlementByAdmin(
       : null;
 
   const entitlementId = randomUUID();
-  await db.insert(supportEntitlements).values({
-    id: entitlementId,
-    customerId: cust.id,
-    subscriptionId: null,
-    orderId: null,
-    pokOrderId: null,
-    totalMinutes: params.totalMinutes,
-    usedMinutes: 0,
-    validFromUtc: now,
-    validUntilUtc: validUntil,
-    grantedReason: reason,
-    grantedByUserId: params.actorUserId,
-    status: "active",
-  });
-
-  await db.insert(supportUsage).values({
-    id: randomUUID(),
-    entitlementId,
-    customerId: cust.id,
-    sessionId: null,
-    idempotencyKey: `admin-grant:${entitlementId}`,
-    deltaMinutes: params.totalMinutes,
-    reasonType: "admin_grant",
-    note: reason,
-    actorUserId: params.actorUserId,
-    createdAt: now,
-  });
-
-  await recordAuditLog(db, {
-    actorUserId: params.actorUserId,
-    actorRole: params.actorRole,
-    action: "ADMIN_SUPPORT_ENTITLEMENT_GRANTED",
-    targetType: "customer",
-    targetId: cust.id,
-    description: `${cust.customerCode} için +${params.totalMinutes} dk destek hakkı tanımlandı.`,
-    details: { entitlementId, totalMinutes: params.totalMinutes, reason },
-    request: params.request,
-  });
+  await getAdapterForDb(db).executeAtomic([
+    { sql: `INSERT INTO support_entitlements (id, customer_id, subscription_id, order_id, pok_order_id, total_minutes, used_minutes, valid_from_utc, valid_until_utc, granted_reason, granted_by_user_id, status) VALUES (?, ?, NULL, NULL, NULL, ?, 0, ?, ?, ?, ?, 'active')`, params: [entitlementId, cust.id, params.totalMinutes, now.getTime(), validUntil?.getTime() ?? null, reason, params.actorUserId] },
+    { sql: `INSERT INTO support_usage (id, entitlement_id, customer_id, session_id, idempotency_key, delta_minutes, reason_type, note, actor_user_id, created_at) VALUES (?, ?, ?, NULL, ?, ?, 'admin_grant', ?, ?, ?)`, params: [randomUUID(), entitlementId, cust.id, `admin-grant:${entitlementId}`, params.totalMinutes, reason, params.actorUserId, now.getTime()] },
+    { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, details_json, ip_hash, created_at) VALUES (?, ?, ?, 'ADMIN_SUPPORT_ENTITLEMENT_GRANTED', 'customer', ?, 'success', ?, ?, ?, ?)`, params: [randomUUID(), params.actorUserId, params.actorRole, cust.id, `${cust.customerCode} için +${params.totalMinutes} dk destek hakkı tanımlandı.`, JSON.stringify({ entitlementId, totalMinutes: params.totalMinutes, reason }), params.request ? hashClientIp(params.request) : null, now.getTime()] },
+  ]);
 
   return entitlementId;
 }
@@ -239,31 +207,10 @@ export async function startSupportSessionByStaff(
 
   const sessionId = randomUUID();
   const now = new Date();
-  await db.insert(supportSessions).values({
-    id: sessionId,
-    ticketId: ticket.id,
-    appointmentId: params.appointmentId ?? null,
-    customerId: ticket.customerId,
-    agentUserId: params.actorUserId,
-    channel: params.channel,
-    startedAtUtc: now,
-    pausedTotalSec: 0,
-    activeMinutes: 0,
-    billedMinutes: 0,
-    billingSettled: false,
-    problemSummary: params.problemSummary?.trim() || ticket.subject,
-    status: "active",
-  });
-
-  await recordAuditLog(db, {
-    actorUserId: params.actorUserId,
-    actorRole: params.actorRole,
-    action: "SUPPORT_SESSION_STARTED",
-    targetType: "support_session",
-    targetId: sessionId,
-    description: `${ticket.ticketCode} için ${params.channel} teknik destek oturumu başlatıldı.`,
-    request: params.request,
-  });
+  await getAdapterForDb(db).executeAtomic([
+    { sql: `INSERT INTO support_sessions (id, ticket_id, appointment_id, customer_id, agent_user_id, channel, started_at_utc, paused_total_sec, active_minutes, billed_minutes, billing_settled, problem_summary, status) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, 'active')`, params: [sessionId, ticket.id, params.appointmentId ?? null, ticket.customerId, params.actorUserId, params.channel, now.getTime(), params.problemSummary?.trim() || ticket.subject] },
+    { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, ip_hash, created_at) VALUES (?, ?, ?, 'SUPPORT_SESSION_STARTED', 'support_session', ?, 'success', ?, ?, ?)`, params: [randomUUID(), params.actorUserId, params.actorRole, sessionId, `${ticket.ticketCode} için ${params.channel} teknik destek oturumu başlatıldı.`, params.request ? hashClientIp(params.request) : null, now.getTime()] },
+  ]);
 
   return sessionId;
 }
@@ -287,34 +234,22 @@ export async function pauseOrResumeSupportSessionByStaff(
 
   const now = new Date();
   if (params.action === "pause" && sess.status === "active") {
-    await db
-      .update(supportSessions)
-      .set({ status: "paused", pausedAtUtc: now })
-      .where(eq(supportSessions.id, sess.id));
+    await getAdapterForDb(db).executeAtomic([
+      { sql: `UPDATE support_sessions SET status = 'paused', paused_at_utc = ? WHERE id = ? AND status = 'active'`, params: [now.getTime(), sess.id], minChanges: 1, conflictMessage: "Destek oturumu durumu eşzamanlı olarak değişti." },
+      { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, ip_hash, created_at) VALUES (?, ?, ?, 'SUPPORT_SESSION_PAUSED', 'support_session', ?, 'success', ?, ?)`, params: [randomUUID(), params.actorUserId, params.actorRole, sess.id, params.request ? hashClientIp(params.request) : null, now.getTime()] },
+    ]);
   } else if (params.action === "resume" && sess.status === "paused") {
     const extraPauseSec = sess.pausedAtUtc
       ? Math.max(0, Math.floor((now.getTime() - sess.pausedAtUtc.getTime()) / 1000))
       : 0;
-    await db
-      .update(supportSessions)
-      .set({
-        status: "active",
-        pausedAtUtc: null,
-        pausedTotalSec: sess.pausedTotalSec + extraPauseSec,
-      })
-      .where(eq(supportSessions.id, sess.id));
+    await getAdapterForDb(db).executeAtomic([
+      { sql: `UPDATE support_sessions SET status = 'active', paused_at_utc = NULL, paused_total_sec = paused_total_sec + ? WHERE id = ? AND status = 'paused'`, params: [extraPauseSec, sess.id], minChanges: 1, conflictMessage: "Destek oturumu durumu eşzamanlı olarak değişti." },
+      { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, ip_hash, created_at) VALUES (?, ?, ?, 'SUPPORT_SESSION_RESUMED', 'support_session', ?, 'success', ?, ?)`, params: [randomUUID(), params.actorUserId, params.actorRole, sess.id, params.request ? hashClientIp(params.request) : null, now.getTime()] },
+    ]);
   } else {
     throw new Error("Oturum durumu bu işlem için uygun değil.");
   }
 
-  await recordAuditLog(db, {
-    actorUserId: params.actorUserId,
-    actorRole: params.actorRole,
-    action: params.action === "pause" ? "SUPPORT_SESSION_PAUSED" : "SUPPORT_SESSION_RESUMED",
-    targetType: "support_session",
-    targetId: sess.id,
-    request: params.request,
-  });
 }
 
 /**
@@ -357,17 +292,6 @@ export async function completeSupportSessionByStaff(
         : Math.max(1, Math.ceil(elapsedMs / 60_000));
 
     finalActiveMinutes = serverComputedMin;
-    await db
-      .update(supportSessions)
-      .set({
-        status: "completed",
-        endedAtUtc: now,
-        pausedAtUtc: null,
-        pausedTotalSec: totalPausedSec,
-        activeMinutes: finalActiveMinutes,
-        resolutionSummary: params.resolutionSummary?.trim() || sess.resolutionSummary,
-      })
-      .where(eq(supportSessions.id, sess.id));
   }
 
   const settings = await getSystemSettings(db);
@@ -389,6 +313,17 @@ export async function completeSupportSessionByStaff(
       reasonType: sess.channel === "whatsapp" ? "whatsapp_technical_work" : "session_deduction",
       note: params.resolutionSummary?.trim() || `${sess.channel} teknik destek oturumu`,
       actorUserId: params.actorUserId,
+      completeSession: {
+        endedAtUtcMs: now.getTime(),
+        pausedTotalSec: totalPausedSec,
+        activeMinutes: finalActiveMinutes,
+        resolutionSummary: params.resolutionSummary?.trim() || sess.resolutionSummary,
+        auditLogId: randomUUID(),
+        auditActorUserId: params.actorUserId,
+        auditActorRole: params.actorRole,
+        auditDescription: `Destek oturumu tamamlandı (${finalActiveMinutes} dk çalıştı, düşülen: ${finalActiveMinutes} dk).`,
+        auditIpHash: params.request ? hashClientIp(params.request) : null,
+      },
     });
     if (!deductRes.ok) {
       throw new Error(deductRes.message);
@@ -397,15 +332,12 @@ export async function completeSupportSessionByStaff(
     duplicate = deductRes.duplicate;
   }
 
-  await recordAuditLog(db, {
-    actorUserId: params.actorUserId,
-    actorRole: params.actorRole,
-    action: "SUPPORT_SESSION_COMPLETED",
-    targetType: "support_session",
-    targetId: sess.id,
-    description: `Destek oturumu tamamlandı (${finalActiveMinutes} dk çalıştı, düşülen: ${billed} dk${duplicate ? ", mükerrer engellendi" : ""}).`,
-    request: params.request,
-  });
+  if (!shouldBill || finalActiveMinutes <= 0) {
+    await adapter.executeAtomic([
+      { sql: `UPDATE support_sessions SET status = 'completed', ended_at_utc = ?, paused_at_utc = NULL, paused_total_sec = ?, active_minutes = ?, resolution_summary = COALESCE(?, resolution_summary) WHERE id = ? AND status <> 'completed'`, params: [now.getTime(), totalPausedSec, finalActiveMinutes, params.resolutionSummary?.trim() || null, sess.id], minChanges: 1, conflictMessage: "Destek oturumu daha önce tamamlanmış." },
+      { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, ip_hash, created_at) VALUES (?, ?, ?, 'SUPPORT_SESSION_COMPLETED', 'support_session', ?, 'success', ?, ?, ?)`, params: [randomUUID(), params.actorUserId, params.actorRole, sess.id, `Destek oturumu tamamlandı (${finalActiveMinutes} dk çalıştı, ücretlendirme yapılmadı).`, params.request ? hashClientIp(params.request) : null, now.getTime()] },
+    ]);
+  }
 
   return { activeMinutes: finalActiveMinutes, billedMinutes: billed, duplicate };
 }

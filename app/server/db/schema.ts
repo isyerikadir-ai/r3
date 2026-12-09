@@ -484,7 +484,12 @@ export const projects = sqliteTable(
       .notNull()
       .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
   },
-  (table) => [index("idx_projects_customer_status").on(table.customerId, table.status)],
+  (table) => [
+    index("idx_projects_customer_status").on(table.customerId, table.status),
+    uniqueIndex("uq_projects_pok_order")
+      .on(table.pokOrderId)
+      .where(sql`pok_order_id IS NOT NULL`),
+  ],
 );
 
 export const projectBriefs = sqliteTable("project_briefs", {
@@ -700,7 +705,12 @@ export const supportEntitlements = sqliteTable(
     }),
     status: text("status").notNull().default("active"),
   },
-  (table) => [index("idx_entitlements_customer").on(table.customerId, table.status)],
+  (table) => [
+    index("idx_entitlements_customer").on(table.customerId, table.status),
+    uniqueIndex("uq_support_entitlements_pok_order")
+      .on(table.pokOrderId)
+      .where(sql`pok_order_id IS NOT NULL`),
+  ],
 );
 
 export const availabilityRules = sqliteTable("availability_rules", {
@@ -811,7 +821,10 @@ export const supportSessions = sqliteTable(
     resolutionSummary: text("resolution_summary"),
     status: text("status").notNull().default("active"),
   },
-  (table) => [index("idx_support_sessions_customer").on(table.customerId, table.startedAtUtc)],
+  (table) => [
+    index("idx_support_sessions_customer").on(table.customerId, table.startedAtUtc),
+    index("idx_support_sessions_status").on(table.status, table.startedAtUtc),
+  ],
 );
 
 export const supportUsage = sqliteTable(
@@ -844,13 +857,25 @@ export const notifications = sqliteTable(
     userId: text("user_id").references(() => users.id, { onDelete: "set null" }),
     channel: text("channel").notNull(),
     templateKey: text("template_key").notNull(),
+    eventKey: text("event_key"),
+    payloadJson: text("payload_json"),
     status: text("status").notNull(),
     errorCode: text("error_code"),
+    attemptCount: integer("attempt_count").notNull().default(0),
+    lastAttemptAt: integer("last_attempt_at", { mode: "timestamp_ms" }),
+    nextRetryAt: integer("next_retry_at", { mode: "timestamp_ms" }),
+    sentAt: integer("sent_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
   },
-  (table) => [index("idx_notifications_user").on(table.userId, table.createdAt)],
+  (table) => [
+    index("idx_notifications_user").on(table.userId, table.createdAt),
+    index("idx_notifications_status_retry").on(table.status, table.nextRetryAt),
+    uniqueIndex("uq_notifications_event_key")
+      .on(table.eventKey)
+      .where(sql`event_key IS NOT NULL`),
+  ],
 );
 
 export const systemSettings = sqliteTable("system_settings", {
@@ -888,6 +913,7 @@ export const privateFiles = sqliteTable(
       onDelete: "set null",
     }),
     uploadedByRole: text("uploaded_by_role").notNull(),
+    deleteStatus: text("delete_status").notNull().default("active"),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(cast(unixepoch('subsecond') * 1000 as integer))`),
@@ -896,6 +922,7 @@ export const privateFiles = sqliteTable(
     index("idx_private_files_customer").on(table.ownerCustomerId, table.createdAt),
     index("idx_private_files_ticket").on(table.ticketId, table.createdAt),
     index("idx_private_files_project").on(table.projectId, table.createdAt),
+    index("idx_private_files_delete_status").on(table.deleteStatus, table.createdAt),
   ],
 );
 

@@ -39,6 +39,31 @@ export type CancelAppointmentAtomicResult =
   | { ok: true }
   | { ok: false; message: string };
 
+export interface AtomicSqlStep {
+  sql: string;
+  params: unknown[];
+  /** En az değişmesi beklenen satır sayısı (SQLite içinde kontrol edilir; D1'de SQL kısıtıyla birlikte kullanılır). */
+  minChanges?: number;
+  conflictMessage?: string;
+}
+
+export interface AtomicExecutionOptions {
+  /** Yalnızca testlerde kasıtlı hata enjeksiyonu ile atomik geri almayı doğrulamak için kullanılır. */
+  injectFailureAtStep?: number;
+}
+
+export interface CompleteSessionSettlementInput {
+  endedAtUtcMs: number;
+  pausedTotalSec: number;
+  activeMinutes: number;
+  resolutionSummary?: string | null;
+  auditLogId?: string;
+  auditActorUserId?: string | null;
+  auditActorRole?: string | null;
+  auditDescription?: string;
+  auditIpHash?: string | null;
+}
+
 export interface DeductSupportMinutesInput {
   customerId: string;
   sessionId?: string | null;
@@ -47,6 +72,7 @@ export interface DeductSupportMinutesInput {
   reasonType: string;
   note: string;
   actorUserId?: string | null;
+  completeSession?: CompleteSessionSettlementInput;
 }
 
 export type DeductSupportMinutesResult =
@@ -57,6 +83,7 @@ export interface IDatabaseAdapter {
   readonly db: AppDatabase;
   readonly driver: "local-sqlite" | "cloudflare-d1";
   readonly location: string;
+  executeAtomic(steps: AtomicSqlStep[], options?: AtomicExecutionOptions): Promise<void>;
   assignCustomerCode(userId: string): Promise<string>;
   assignNextOrderCode(): Promise<string>;
   assignNextSequenceCode(key: "ticket" | "inquiry" | "appointment", prefix: string): Promise<string>;
@@ -85,4 +112,14 @@ export interface IDatabaseAdapter {
   releaseTurnstileTokenHash(tokenHash: string): Promise<void>;
   pruneExpiredTurnstileTokens(): Promise<number>;
   close(): void;
+}
+
+const DB_ADAPTER_REGISTRY = new WeakMap<object, IDatabaseAdapter>();
+
+export function registerDbAdapter(db: AppDatabase, adapter: IDatabaseAdapter): void {
+  DB_ADAPTER_REGISTRY.set(db as object, adapter);
+}
+
+export function getRegisteredDbAdapter(db: AppDatabase): IDatabaseAdapter | undefined {
+  return DB_ADAPTER_REGISTRY.get(db as object);
 }

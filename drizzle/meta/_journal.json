@@ -43,6 +43,13 @@
       "when": 1796818282130,
       "tag": "0005_slippery_wiccan",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796821626799,
+      "tag": "0006_vengeful_firebird",
+      "breakpoints": true
     }
   ]
 }

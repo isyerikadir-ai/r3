@@ -18,6 +18,8 @@ export interface IPrivateStorage {
     options: { contentType: string; customMetadata?: Record<string, string> },
   ): Promise<StoredObjectResult>;
   get(key: string): Promise<RetrievedObjectResult | null>;
+  exists(key: string): Promise<boolean>;
+  listKeys(prefix: string, limit?: number): Promise<{ keys: string[]; truncated: boolean }>;
   delete(key: string): Promise<void>;
 }
 
@@ -60,6 +62,22 @@ export class R2PrivateStorageAdapter implements IPrivateStorage {
     };
   }
 
+  async exists(key: string): Promise<boolean> {
+    return Boolean(await this.bucket.head(key));
+  }
+
+  async listKeys(prefix: string, limit = 1000): Promise<{ keys: string[]; truncated: boolean }> {
+    const keys: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.bucket.list({ prefix, cursor, limit: Math.min(1000, Math.max(1, limit - keys.length)) });
+      keys.push(...page.objects.map((object) => object.key));
+      if (!page.truncated || keys.length >= limit) return { keys: keys.slice(0, limit), truncated: page.truncated || keys.length > limit };
+      cursor = page.cursor;
+    } while (cursor);
+    return { keys, truncated: false };
+  }
+
   async delete(key: string): Promise<void> {
     await this.bucket.delete(key);
   }
@@ -92,6 +110,15 @@ export class InMemoryPrivateStorageAdapter implements IPrivateStorage {
       size: item.body.byteLength,
       contentType: item.contentType,
     };
+  }
+
+  async exists(key: string): Promise<boolean> {
+    return this.objects.has(key);
+  }
+
+  async listKeys(prefix: string, limit = 1000): Promise<{ keys: string[]; truncated: boolean }> {
+    const keys = [...this.objects.keys()].filter((key) => key.startsWith(prefix));
+    return { keys: keys.slice(0, limit), truncated: keys.length > limit };
   }
 
   async delete(key: string): Promise<void> {

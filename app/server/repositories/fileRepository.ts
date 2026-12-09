@@ -1,5 +1,6 @@
 import { and, desc, eq, ne } from "drizzle-orm";
 import type { AppDatabase } from "~/server/db/ports";
+import { getAdapterForDb } from "~/server/db/client";
 import {
   privateFiles,
   projects,
@@ -15,7 +16,7 @@ import {
   validatePrivateUploadFile,
   type IPrivateStorage,
 } from "~/server/services/privateFiles";
-import { recordAuditLog } from "~/server/services/security";
+import { hashClientIp, recordAuditLog } from "~/server/services/security";
 
 export function getMaxUploadBytesLimit(): number {
   const raw = readServerSecret("R2_MAX_UPLOAD_BYTES");
@@ -120,18 +121,8 @@ export async function uploadPrivateFile(
   // R2 nesne anahtarı dosya adından veya müşteri kodundan tahmin edilemeyecek UUID yapısındadır.
   const r2Key = `priv/${crypto.randomUUID()}`;
 
-  await storage.put(r2Key, params.bytes, {
-    contentType: validation.mimeType,
-    customMetadata: {
-      fileId,
-      scope: params.scope,
-      sha256: sha256Hex,
-    },
-  });
-
   const now = new Date();
-  try {
-    await db.insert(privateFiles).values({
+  await db.insert(privateFiles).values({
       id: fileId,
       ownerCustomerId: resolvedCustomerId,
       projectId,
@@ -144,27 +135,23 @@ export async function uploadPrivateFile(
       sha256Hex,
       uploadedByUserId: params.actorUserId,
       uploadedByRole: params.actorRole,
+      deleteStatus: "upload_pending",
       createdAt: now,
     });
+  try {
+    await storage.put(r2Key, params.bytes, {
+      contentType: validation.mimeType,
+      customMetadata: { fileId, scope: params.scope, sha256: sha256Hex },
+    });
   } catch (err) {
-    await storage.delete(r2Key);
+    await db.update(privateFiles).set({ deleteStatus: "upload_failed" }).where(eq(privateFiles.id, fileId));
     throw err;
   }
 
-  await recordAuditLog(db, {
-    actorUserId: params.actorUserId,
-    actorRole: params.actorRole,
-    action: "PRIVATE_FILE_UPLOADED",
-    targetType: "private_file",
-    targetId: fileId,
-    description: `${validation.sanitizedName} (${validation.mimeType}, ${params.bytes.byteLength} bayt) R2 özel alanına yüklendi.`,
-    details: {
-      scope: params.scope,
-      driver: storage.driver,
-      sizeBytes: params.bytes.byteLength,
-    },
-    request: params.request,
-  });
+  await getAdapterForDb(db).executeAtomic([
+    { sql: `UPDATE private_files SET delete_status = 'active' WHERE id = ? AND delete_status = 'upload_pending'`, params: [fileId], minChanges: 1 },
+    { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, details_json, ip_hash, created_at) VALUES (?, ?, ?, 'PRIVATE_FILE_UPLOADED', 'private_file', ?, 'success', ?, ?, ?, ?)`, params: [crypto.randomUUID(), params.actorUserId, params.actorRole, fileId, `${validation.sanitizedName} (${validation.mimeType}, ${params.bytes.byteLength} bayt) özel depolamaya yüklendi.`, JSON.stringify({ scope: params.scope, driver: storage.driver, sizeBytes: params.bytes.byteLength }), params.request ? hashClientIp(params.request) : null, now.getTime()] },
+  ]);
 
   return {
     fileId,
@@ -179,7 +166,7 @@ export async function listPrivateFilesForCustomer(db: AppDatabase, customerId: s
   return db
     .select()
     .from(privateFiles)
-    .where(and(eq(privateFiles.ownerCustomerId, customerId), ne(privateFiles.scope, "admin_internal")))
+    .where(and(eq(privateFiles.ownerCustomerId, customerId), ne(privateFiles.scope, "admin_internal"), eq(privateFiles.deleteStatus, "active")))
     .orderBy(desc(privateFiles.createdAt));
 }
 
@@ -187,7 +174,7 @@ export async function listPrivateFilesForTicket(db: AppDatabase, ticketId: strin
   return db
     .select()
     .from(privateFiles)
-    .where(eq(privateFiles.ticketId, ticketId))
+    .where(and(eq(privateFiles.ticketId, ticketId), eq(privateFiles.deleteStatus, "active")))
     .orderBy(desc(privateFiles.createdAt));
 }
 
@@ -199,7 +186,7 @@ export async function listPrivateFilesForStaff(db: AppDatabase, role: AppRoleCod
     return db
       .select()
       .from(privateFiles)
-      .where(ne(privateFiles.scope, "admin_internal"))
+      .where(and(ne(privateFiles.scope, "admin_internal"), eq(privateFiles.deleteStatus, "active")))
       .orderBy(desc(privateFiles.createdAt));
   }
   return [];
@@ -233,6 +220,7 @@ export async function downloadPrivateFileAuthorized(
   if (!file) {
     return { ok: false, status: 404, message: "Dosya bulunamadı." };
   }
+  if (file.deleteStatus !== "active") return { ok: false, status: 404, message: "Dosya şu anda kullanılamıyor." };
 
   let authorized = false;
   if (params.actorRole === "admin") {
@@ -315,16 +303,39 @@ export async function deletePrivateFileAuthorized(
     throw new Error("Bu dosyayı silme yetkiniz bulunmamaktadır.");
   }
 
+  if (file.deleteStatus === "active") {
+    await getAdapterForDb(db).executeAtomic([
+      { sql: `UPDATE private_files SET delete_status = 'delete_pending' WHERE id = ? AND delete_status = 'active'`, params: [file.id], minChanges: 1 },
+    ]);
+  }
   await storage.delete(file.r2Key);
-  await db.delete(privateFiles).where(eq(privateFiles.id, file.id));
+  await getAdapterForDb(db).executeAtomic([
+    { sql: `DELETE FROM private_files WHERE id = ? AND delete_status = 'delete_pending'`, params: [file.id], minChanges: 1 },
+    { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, ip_hash, created_at) VALUES (?, ?, ?, 'PRIVATE_FILE_DELETED', 'private_file', ?, 'success', ?, ?, ?)`, params: [crypto.randomUUID(), params.actorUserId, params.actorRole, file.id, `${file.originalFileName} özel depolamadan silindi.`, params.request ? hashClientIp(params.request) : null, Date.now()] },
+  ]);
+}
 
-  await recordAuditLog(db, {
-    actorUserId: params.actorUserId,
-    actorRole: params.actorRole,
-    action: "PRIVATE_FILE_DELETED",
-    targetType: "private_file",
-    targetId: file.id,
-    description: `${file.originalFileName} özel depolamadan silindi.`,
-    request: params.request,
-  });
+/** Admin-only read-only reconciliation inventory. It never deletes or activates files. */
+export async function inspectPrivateFileReconciliation(db: AppDatabase, storage: IPrivateStorage, actorRole: AppRoleCode) {
+  if (actorRole !== "admin") throw new Error("Dosya uzlaştırma incelemesi yalnızca yöneticilere açıktır.");
+  const rows = await db.select().from(privateFiles).where(ne(privateFiles.deleteStatus, "active")).orderBy(desc(privateFiles.createdAt));
+  const [knownKeys, inventory] = await Promise.all([
+    db.select({ r2Key: privateFiles.r2Key }).from(privateFiles),
+    storage.listKeys("priv/", 1000),
+  ]);
+  const knownKeySet = new Set(knownKeys.map((row) => row.r2Key));
+  const lifecycleRows = await Promise.all(rows.map(async (file) => ({
+    fileId: file.id,
+    status: file.deleteStatus,
+    objectPresent: await storage.exists(file.r2Key),
+    actionRequired: true as const,
+  })));
+  const orphanRows = inventory.keys.filter((key) => !knownKeySet.has(key)).map((key) => ({
+    fileId: null,
+    storageKey: key,
+    status: "orphan_object" as const,
+    objectPresent: true,
+    actionRequired: true as const,
+  }));
+  return { files: [...lifecycleRows, ...orphanRows], inventoryTruncated: inventory.truncated };
 }

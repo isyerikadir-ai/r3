@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, like, or } from "drizzle-orm";
 import type { AppDatabase, IDatabaseAdapter } from "~/server/db/ports";
+import { getAdapterForDb } from "~/server/db/client";
 import {
   auditLogs,
   customers,
@@ -12,7 +13,9 @@ import {
   type PublicInquiryStatus,
   type TicketStatus,
 } from "~/server/db/schema";
-import { getClientIp, recordAuditLog, sha256Hex } from "~/server/services/security";
+import { escapeHtml, getClientIp, hashClientIp, recordAuditLog, sha256Hex } from "~/server/services/security";
+import { getActiveRequestRuntime } from "~/server/runtime/requestContext";
+import { dispatchEmailNotification } from "~/server/services/notificationOutbox";
 
 // ============================================================================
 // Müşteri Destek Talepleri (`support_tickets` & `ticket_messages`)
@@ -43,42 +46,28 @@ export async function createCustomerTicket(
   const ticketId = randomUUID();
   const ticketCode = await adapter.assignNextSequenceCode("ticket", "T-");
   const now = new Date();
+  const [customerUser] = await db.select({ email: users.email, name: users.name }).from(users).where(eq(users.id, params.userId)).limit(1);
+  const notificationId = randomUUID();
+  const eventKey = `support-ticket-created:${ticketId}`;
+  const email = {
+    to: customerUser?.email ?? "",
+    subject: `POK destek talebiniz alındı: ${ticketCode}`,
+    templateKey: "support_update" as const,
+    actionUrl: "",
+    text: `${customerUser?.name ?? "Merhaba"}, ${ticketCode} numaralı destek talebiniz alınmıştır. Ekibimiz talebinizi inceleyecektir.`,
+    html: `<p>Merhaba ${escapeHtml(customerUser?.name ?? "")},</p><p><strong>${ticketCode}</strong> numaralı destek talebiniz alındı. Ekibimiz talebinizi inceleyecektir.</p>`,
+  };
+  await getAdapterForDb(db, adapter).executeAtomic([
+    { sql: `INSERT INTO support_tickets (id, ticket_code, customer_id, source, whatsapp_contact_ref, category, subject, description, priority, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`, params: [ticketId, ticketCode, params.customerId, params.source ?? "panel", params.whatsappContactRef?.trim() || null, params.category.trim() || "technical_support", subject, description, params.priority ?? "normal", now.getTime(), now.getTime()] },
+    { sql: `INSERT INTO ticket_messages (id, ticket_id, sender_user_id, sender_role, body, is_internal_note, created_at) VALUES (?, ?, ?, 'customer', ?, 0, ?)`, params: [randomUUID(), ticketId, params.userId, description, now.getTime()] },
+    { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, details_json, ip_hash, created_at) VALUES (?, ?, 'customer', 'SUPPORT_TICKET_CREATED', 'support_ticket', ?, 'success', ?, ?, ?, ?)`, params: [randomUUID(), params.userId, ticketId, `${ticketCode} (${params.customerCode}) oluşturuldu.`, JSON.stringify({ ticketCode, category: params.category, source: params.source ?? "panel" }), params.request ? hashClientIp(params.request) : null, now.getTime()] },
+    { sql: `INSERT OR IGNORE INTO notifications (id, user_id, channel, template_key, event_key, payload_json, status, attempt_count, created_at) VALUES (?, ?, 'email', 'support_update', ?, ?, 'queued', 0, ?)`, params: [notificationId, params.userId, eventKey, JSON.stringify(email), now.getTime()] },
+  ]);
 
-  await db.insert(supportTickets).values({
-    id: ticketId,
-    ticketCode,
-    customerId: params.customerId,
-    source: params.source ?? "panel",
-    whatsappContactRef: params.whatsappContactRef?.trim() || null,
-    category: params.category.trim() || "technical_support",
-    subject,
-    description,
-    priority: params.priority ?? "normal",
-    status: "open",
-    createdAt: now,
-    updatedAt: now,
-  });
-
-  await db.insert(ticketMessages).values({
-    id: randomUUID(),
-    ticketId,
-    senderUserId: params.userId,
-    senderRole: "customer",
-    body: description,
-    isInternalNote: false,
-    createdAt: now,
-  });
-
-  await recordAuditLog(db, {
-    actorUserId: params.userId,
-    actorRole: "customer",
-    action: "SUPPORT_TICKET_CREATED",
-    targetType: "support_ticket",
-    targetId: ticketId,
-    description: `${ticketCode} (${params.customerCode}) oluşturuldu.`,
-    details: { ticketCode, category: params.category, source: params.source ?? "panel" },
-    request: params.request,
-  });
+  const activeRuntime = getActiveRequestRuntime();
+  if (activeRuntime) {
+    try { await dispatchEmailNotification(db, adapter, activeRuntime.emailProvider, notificationId); } catch { /* the committed ticket and queued notice remain available for retry */ }
+  }
 
   return { ticketId, ticketCode };
 }
