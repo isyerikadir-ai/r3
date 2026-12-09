@@ -16,14 +16,7 @@ import {
   LOCK_GRID_STEP_MS,
   validateSlotOnServerGrid,
 } from "~/server/services/appointmentGrid";
-
-async function sha256HexWeb(value: string): Promise<string> {
-  const bytes = new TextEncoder().encode(value);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
+import { sha256TextHex } from "~/server/services/webCrypto";
 
 function isUniqueConstraintError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -612,7 +605,7 @@ export class D1DatabaseAdapter implements IDatabaseAdapter {
     userId: string,
     expiresInSeconds: number,
   ): Promise<void> {
-    const hash = await sha256HexWeb(rawToken);
+    const hash = await sha256TextHex(rawToken);
     const tokenHash = `email-verify:${hash}`;
     const now = Date.now();
     const expiresAt = now + expiresInSeconds * 1000;
@@ -629,7 +622,7 @@ export class D1DatabaseAdapter implements IDatabaseAdapter {
   async consumeEmailVerificationTokenHash(
     rawToken: string,
   ): Promise<{ status: TokenConsumeStatus; userId?: string }> {
-    const hash = await sha256HexWeb(rawToken);
+    const hash = await sha256TextHex(rawToken);
     const tokenHash = `email-verify:${hash}`;
 
     const row = await this.d1

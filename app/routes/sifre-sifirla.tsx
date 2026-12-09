@@ -3,7 +3,8 @@ import { PublicLayout } from "~/components/layout";
 import { Alert, Badge, Button, Card, CardBody, Input } from "~/components/ui";
 import { buildPageMeta } from "~/lib/seo";
 import { getAuth } from "~/server/auth/auth";
-import { assertSameOrigin, validatePasswordPolicy } from "~/server/services/security";
+import { assertSameOrigin, getClientIp, validatePasswordPolicy } from "~/server/services/security";
+import { getRateLimiter } from "~/server/services/securityPorts";
 
 export function meta() {
   return buildPageMeta({
@@ -24,6 +25,12 @@ export function loader({ request }: LoaderFunctionArgs) {
 export async function action({ request }: ActionFunctionArgs) {
   if (!assertSameOrigin(request)) {
     return { formError: "Güvenlik doğrulaması başarısız." };
+  }
+
+  const ip = getClientIp(request);
+  const rate = await getRateLimiter().consume(`reset:${ip}`, 15, 60_000);
+  if (!rate.allowed) {
+    return { formError: `Çok fazla deneme yapıldı. ${rate.retryAfterSeconds} saniye sonra tekrar deneyin.` };
   }
 
   const formData = await request.formData();

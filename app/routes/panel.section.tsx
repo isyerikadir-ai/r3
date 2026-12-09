@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import {
   Form,
+  Link,
   redirect,
   useActionData,
   useLoaderData,
@@ -14,12 +15,15 @@ import { Paperclip, ShieldCheck } from "lucide-react";
 import { z } from "zod";
 import { CUSTOMER_MENU_ITEMS } from "~/components/layout";
 import { Alert, Badge, Button, Card, CardBody, CardHeader, EmptyState, Input } from "~/components/ui";
+import { PROJECT_STATUS_LABELS } from "~/lib/domainLabels";
+import { formatDateTimeIstanbul } from "~/lib/format";
 import { buildPageMeta } from "~/lib/seo";
 import { getAuth } from "~/server/auth/auth";
 import { requireCustomerContext, type AuthenticatedContext } from "~/server/auth/session";
 import { getLocalDatabase } from "~/server/db/client";
 import { customers, users } from "~/server/db/schema";
 import { listPrivateFilesForCustomer } from "~/server/repositories/fileRepository";
+import { listCustomerProjectsWithDetails } from "~/server/repositories/projectRepository";
 import {
   assertSameOrigin,
   recordAuditLog,
@@ -29,10 +33,13 @@ import {
 export async function loader({ request }: LoaderFunctionArgs) {
   const ctx = await requireCustomerContext(request);
   const { db } = getLocalDatabase();
-  const files = ctx.customer
-    ? await listPrivateFilesForCustomer(db, ctx.customer.id)
-    : [];
-  return { files };
+  const [files, projects] = ctx.customer
+    ? await Promise.all([
+        listPrivateFilesForCustomer(db, ctx.customer.id),
+        listCustomerProjectsWithDetails(db, ctx.customer.id),
+      ])
+    : [[], []];
+  return { files, projects };
 }
 
 export function meta({ location }: { location: { pathname: string } }) {
@@ -449,15 +456,94 @@ export default function PanelSectionPage() {
     );
   }
 
+  if (pathname === "/panel/projeler") {
+    const projectEntries = loaderData?.projects ?? [];
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-bold text-[var(--color-text)]">Web Sitesi Projelerim</h2>
+            <p className="text-sm text-[var(--color-text-muted)]">
+              Doğrulanmış siparişlerden oluşan veya yönetici tarafından başlatılan web tasarım projeleriniz ve revizyon durumları.
+            </p>
+          </div>
+          <Link
+            to="/panel/projeler/yeni-talep"
+            className="inline-flex items-center px-4 py-2 rounded-lg bg-[var(--color-primary)] text-[var(--color-primary-foreground)] text-xs font-semibold"
+          >
+            Brief / Revizyon Gönder
+          </Link>
+        </div>
+
+        {projectEntries.length === 0 ? (
+          <EmptyState
+            title="Henüz web tasarım projeniz bulunmuyor"
+            description="Web tasarım paketlerimizden birini satın alıp ödemeniz doğrulandığında projeniz burada listelenir."
+            action={
+              <Link
+                to="/paketler"
+                className="inline-flex items-center px-4 py-2 rounded-lg border border-[var(--color-border)] text-xs font-medium text-[var(--color-primary)] hover:border-[var(--color-primary)]"
+              >
+                Hizmet Paketlerini İncele
+              </Link>
+            }
+          />
+        ) : (
+          <div className="space-y-4">
+            {projectEntries.map(({ project, brief, revisions, files }) => (
+              <Card key={project.id}>
+                <CardHeader
+                  title={`${project.projectCode} — ${project.title}`}
+                  action={
+                    <Badge variant={project.status === "delivered" ? "success" : "brand"}>
+                      {PROJECT_STATUS_LABELS[project.status] ?? project.status}
+                    </Badge>
+                  }
+                />
+                <CardBody className="space-y-3 text-sm">
+                  <div className="flex flex-wrap gap-4 text-xs text-[var(--color-text-muted)]">
+                    <span>Brief Durumu: {brief ? `Dolduruldu (${brief.siteName})` : "Brief bekleniyor"}</span>
+                    <span>Revizyon Sayısı: {revisions.length}</span>
+                    <span>Güncelleme (TSİ): {formatDateTimeIstanbul(new Date(project.updatedAt).toISOString())}</span>
+                  </div>
+                  {project.notes && (
+                    <p className="text-xs text-[var(--color-text-muted)]">{project.notes}</p>
+                  )}
+                  {files.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--color-border)]">
+                      {files.map((f) => (
+                        <a
+                          key={f.id}
+                          href={`/api/files/${f.id}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--color-border)] px-2.5 py-1 text-xs text-[var(--color-primary)] hover:border-[var(--color-primary)]"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" /> {f.originalFileName}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                  <div className="pt-1">
+                    <Link
+                      to={`/panel/projeler/yeni-talep?projectId=${encodeURIComponent(project.id)}`}
+                      className="text-xs font-semibold text-[var(--color-primary)] hover:underline"
+                    >
+                      {brief ? "Briefi Güncelle veya Revizyon İste →" : "Tasarım Briefini Doldur →"}
+                    </Link>
+                  </div>
+                </CardBody>
+              </Card>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
-      <Alert variant="info" title={`${activeItem?.label ?? "Modül"} — Hazırlık Aşaması`}>
-        Bu bölüm (sipariş, Shopier ödeme, proje briefi, destek talebi, randevu ve dakika yönetimi)
-        sonraki aşamalarda aktif edilecektir. Gerçek kayıtlar oluşmadan sahte veri gösterilmez.
-      </Alert>
       <EmptyState
-        title={`${activeItem?.label ?? "Modül"} Henüz Kullanılabilir Değil`}
-        description="Mevcut aşamada yalnızca üyelik, e-posta doğrulama, profil ve güvenlik ayarları aktiftir."
+        title={`${activeItem?.label ?? "Modül"}`}
+        description="Seçtiğiniz modül için yan menüdeki ilgili yönetim ekranlarını kullanabilirsiniz."
       />
     </div>
   );

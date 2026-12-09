@@ -6,6 +6,8 @@ import { formatDateTimeIstanbul } from "~/lib/format";
 import { buildPageMeta } from "~/lib/seo";
 import { getLocalDatabase } from "~/server/db/client";
 import { getPublicInquiryByCodeAndToken } from "~/server/repositories/supportRepository";
+import { getClientIp } from "~/server/services/security";
+import { getRateLimiter } from "~/server/services/securityPorts";
 
 export function meta() {
   return buildPageMeta({
@@ -22,7 +24,19 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const token = (url.searchParams.get("token") ?? "").trim();
 
   if (!kod && !token) {
-    return { searched: false, inquiry: null, kod: "", token: "" };
+    return { searched: false, inquiry: null, kod: "", token: "", rateLimited: false };
+  }
+
+  const ip = getClientIp(request);
+  const rate = await getRateLimiter().consume(`inquiry-track:${ip}`, 30, 60_000);
+  if (!rate.allowed) {
+    return {
+      searched: true,
+      inquiry: null,
+      kod,
+      token: "",
+      rateLimited: true,
+    };
   }
 
   const { db } = getLocalDatabase();
@@ -31,11 +45,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
     trackingToken: token,
   });
 
-  return { searched: true, inquiry, kod, token };
+  return { searched: true, inquiry, kod, token, rateLimited: false };
 }
 
 export default function DestekTakipPage() {
-  const { searched, inquiry, kod, token } = useLoaderData<typeof loader>();
+  const { searched, inquiry, kod, token, rateLimited } = useLoaderData<typeof loader>();
 
   return (
     <PublicLayout>
@@ -77,10 +91,17 @@ export default function DestekTakipPage() {
           </CardBody>
         </Card>
 
-        {searched && !inquiry && (
-          <Alert variant="danger" title="Talep Bulunamadı">
-            Girilen talep kodu ve güvenlik takip anahtarı eşleşmedi.
+        {rateLimited ? (
+          <Alert variant="danger" title="Çok Fazla Sorgulama">
+            Güvenlik nedeniyle kısa sürede çok fazla talep sorgulaması yapıldı. Lütfen biraz sonra tekrar deneyin.
           </Alert>
+        ) : (
+          searched &&
+          !inquiry && (
+            <Alert variant="danger" title="Talep Bulunamadı">
+              Girilen talep kodu ve güvenlik takip anahtarı eşleşmedi.
+            </Alert>
+          )
         )}
 
         {inquiry && (

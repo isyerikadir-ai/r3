@@ -13,11 +13,13 @@ import {
   type AppointmentStatus,
 } from "~/server/db/schema";
 import { getSystemSettings } from "~/server/repositories/settingsRepository";
-import { validateSlotOnServerGrid } from "~/server/services/appointmentGrid";
+import {
+  getIstanbulCalendarParts as getIstanbulParts,
+  ISTANBUL_OFFSET_MS,
+  parseHmMinutes as parseHmToMinutes,
+  validateSlotOnServerGrid,
+} from "~/server/services/appointmentGrid";
 import { recordAuditLog } from "~/server/services/security";
-
-// Turkey (Europe/Istanbul) has permanently been UTC+03:00 year-round since 2016.
-const ISTANBUL_OFFSET_MS = 3 * 60 * 60 * 1000;
 
 export interface AvailableSlotOption {
   startUtcMs: number;
@@ -39,27 +41,7 @@ export function istanbulLocalToUtcMs(dateYmd: string, timeHm: string): number {
   return Date.UTC(y, m - 1, d, hh, mm) - ISTANBUL_OFFSET_MS;
 }
 
-export function getIstanbulParts(utcMs: number) {
-  const tr = new Date(utcMs + ISTANBUL_OFFSET_MS);
-  const year = tr.getUTCFullYear();
-  const month = String(tr.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(tr.getUTCDate()).padStart(2, "0");
-  const hour = tr.getUTCHours();
-  const minute = tr.getUTCMinutes();
-  return {
-    dayOfWeek: tr.getUTCDay(),
-    dateYmd: `${year}-${month}-${day}`,
-    timeHm: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
-    minutesFromMidnight: hour * 60 + minute,
-  };
-}
-
-function parseHmToMinutes(hm: string): number | null {
-  if (!/^\d{2}:\d{2}$/.test(hm)) return null;
-  const [h, m] = hm.split(":").map((n) => Number.parseInt(n, 10));
-  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
-  return h * 60 + m;
-}
+export { getIstanbulParts };
 
 function formatMinutesToHm(mins: number): string {
   const h = Math.floor(mins / 60);

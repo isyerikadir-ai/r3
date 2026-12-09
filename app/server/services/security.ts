@@ -6,6 +6,18 @@ export function sha256Hex(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
+/**
+ * E-posta HTML şablonlarında kullanıcı girdilerinden kaynaklı HTML enjeksiyonunu önler.
+ */
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export function getClientIp(request: Request): string {
   const cfIp = request.headers.get("cf-connecting-ip");
   const xff = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();

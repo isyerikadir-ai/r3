@@ -257,11 +257,4 @@ export function validatePrivateUploadFile(input: {
   };
 }
 
-export async function computeSha256Hex(data: Uint8Array): Promise<string> {
-  const buf = new Uint8Array(data.byteLength);
-  buf.set(data);
-  const digest = await crypto.subtle.digest("SHA-256", buf);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
+export { sha256BytesHex as computeSha256Hex } from "~/server/services/webCrypto";

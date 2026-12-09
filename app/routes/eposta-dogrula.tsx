@@ -7,6 +7,8 @@ import { getAuth } from "~/server/auth/auth";
 import { getLocalDatabase } from "~/server/db/client";
 import { customers } from "~/server/db/schema";
 import { consumeEmailVerificationTokenHash } from "~/server/services/customerCode";
+import { getClientIp } from "~/server/services/security";
+import { getRateLimiter } from "~/server/services/securityPorts";
 import { eq } from "drizzle-orm";
 
 export function meta() {
@@ -26,6 +28,16 @@ export async function loader({ request }: LoaderFunctionArgs) {
     return {
       status: "missing" as const,
       message: "Doğrulama bağlantısı eksik görünüyor.",
+      customerCode: null,
+    };
+  }
+
+  const ip = getClientIp(request);
+  const rate = await getRateLimiter().consume(`verify-email:${ip}`, 30, 60_000);
+  if (!rate.allowed) {
+    return {
+      status: "error" as const,
+      message: `Çok fazla doğrulama denemesi yapıldı. ${rate.retryAfterSeconds} saniye sonra tekrar deneyin.`,
       customerCode: null,
     };
   }

@@ -4,6 +4,7 @@ import type {
   TurnstileResult,
   TurnstileVerifyOptions,
 } from "~/server/services/securityPorts";
+import { sha256TextHex } from "~/server/services/webCrypto";
 
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 const TOKEN_REPLAY_TTL_MS = 10 * 60_000; // Turnstile 5 dk geçerlidir; hash 10 dk saklanıp TTL temizlenir
@@ -25,14 +26,6 @@ export interface CloudflareTurnstileOptions {
   allowedHostnames?: string[];
   adapter?: IDatabaseAdapter | null;
   fetchImpl?: typeof fetch;
-}
-
-async function sha256HexWeb(value: string): Promise<string> {
-  const bytes = new TextEncoder().encode(value);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
 }
 
 /**
@@ -115,7 +108,7 @@ export class CloudflareTurnstileVerifier implements ITurnstileVerifier {
 
     const expectedAction = options?.expectedAction?.trim() || "";
     const expectedHostnames = this.resolveExpectedHostnames(options);
-    const tokenHash = await sha256HexWeb(cleanToken);
+    const tokenHash = await sha256TextHex(cleanToken);
 
     // 1) Eşzamanlı ve çoklu Worker isteklerinde kalıcı tekil hash kilidi (D1 / SQLite)
     if (this.adapter) {

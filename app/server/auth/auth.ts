@@ -8,7 +8,7 @@ import { accounts, sessions, users, verificationTokens } from "~/server/db/schem
 import { getNodeLocalEmailProvider } from "~/server/runtime/localFallback";
 import { getActiveRequestRuntime, readServerSecret } from "~/server/runtime/requestContext";
 import type { IEmailProvider } from "~/server/services/email";
-import { recordAuditLog } from "~/server/services/security";
+import { escapeHtml, recordAuditLog } from "~/server/services/security";
 
 export interface AuthConfigOptions {
   adapter: IDatabaseAdapter;
@@ -134,13 +134,14 @@ export function createAuthInstance({
       sendResetPassword: async ({ user, token }, request) => {
         const origin = resolveAuthBaseUrl(request);
         const resetUrl = `${origin}/sifre-sifirla?token=${encodeURIComponent(token)}`;
+        const safeResetHref = escapeHtml(resetUrl);
         const result = await emailProvider.send({
           to: user.email,
           subject: "POK.COM.TR — Şifre Sıfırlama Bağlantınız",
           templateKey: "password_reset",
           actionUrl: resetUrl,
           text: `Şifrenizi sıfırlamak için tek kullanımlık bağlantınız (1 saat geçerli): ${resetUrl}`,
-          html: `<p>Şifrenizi sıfırlamak için aşağıdaki bağlantıya tıklayın:</p><p><a href="${resetUrl}">${resetUrl}</a></p>`,
+          html: `<p>Şifrenizi sıfırlamak için aşağıdaki bağlantıya tıklayın:</p><p><a href="${safeResetHref}">${safeResetHref}</a></p>`,
         });
         if (!result.sent) {
           throw new APIError("INTERNAL_SERVER_ERROR", {
@@ -176,13 +177,15 @@ export function createAuthInstance({
 
         await adapter.storeEmailVerificationTokenHash(token, user.id, verificationExpiresInSec);
 
+        const safeName = escapeHtml(user.name);
+        const safeVerifyHref = escapeHtml(verifyUrl);
         const result = await emailProvider.send({
           to: user.email,
           subject: "POK.COM.TR — E-posta Adresinizi Doğrulayın",
           templateKey: "email_verification",
           actionUrl: verifyUrl,
           text: `POK hesabınızı aktifleştirmek için bağlantıya tıklayın (1 saat geçerli): ${verifyUrl}`,
-          html: `<p>Merhaba ${user.name},</p><p>E-posta adresinizi doğrulamak için tıklayın: <a href="${verifyUrl}">${verifyUrl}</a></p>`,
+          html: `<p>Merhaba ${safeName},</p><p>E-posta adresinizi doğrulamak için tıklayın: <a href="${safeVerifyHref}">${safeVerifyHref}</a></p>`,
         });
 
         if (!result.sent) {

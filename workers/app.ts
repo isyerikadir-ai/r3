@@ -123,11 +123,45 @@ export default {
     });
 
     try {
-      return await runWithRequestRuntime(runtime, () => {
+      const response = await runWithRequestRuntime(runtime, () => {
         if (!getActiveRequestRuntime()) {
           throw new Error("RequestRuntime başlatılamadı.");
         }
         return requestHandler(request, contextProvider);
+      });
+
+      const headers = new Headers(response.headers);
+      if (!headers.has("X-Content-Type-Options")) {
+        headers.set("X-Content-Type-Options", "nosniff");
+      }
+      if (!headers.has("X-Frame-Options")) {
+        headers.set("X-Frame-Options", "SAMEORIGIN");
+      }
+      if (!headers.has("Referrer-Policy")) {
+        headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+      }
+      if (!headers.has("Permissions-Policy")) {
+        headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+      }
+      const pathname = new URL(request.url).pathname;
+      if (
+        pathname.startsWith("/panel") ||
+        pathname.startsWith("/yonetim") ||
+        pathname.startsWith("/api/") ||
+        pathname === "/giris" ||
+        pathname === "/kayit" ||
+        pathname === "/sifremi-unuttum" ||
+        pathname === "/sifre-sifirla" ||
+        pathname === "/eposta-dogrula" ||
+        pathname === "/destek-takip"
+      ) {
+        headers.set("X-Robots-Tag", "noindex, nofollow");
+      }
+
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
       });
     } catch (error) {
       console.error(
