@@ -106,6 +106,9 @@ Bu koşullardan herhangi biri eksikse (ör. alıcı notu boşsa, farklı e-posta
 | `SHOPIER_API_BASE_URL` | Opsiyonel API taban adresi (varsayılan `https://api.shopier.com/v1`) | Ortam yapılandırması |
 
 Shopier Satıcı Hesabında Yapılacak Ayarlar (Canlıya Geçiş Öncesi):
-1. Shopier hesabında **2FA** etkinleştirilir ve **Kişisel Erişim Anahtarı (PAT)** oluşturulur.
-2. Her POK paketi Shopier mağazasında dijital/hizmet ürünü olarak açılır; ürün açıklamasında ve `customNote` alanında müşteriden **POK Sipariş Numarası (`ORD-...`)** girmesi istenir ve ürün `url` / `id` değerleri POK Yönetici Paneli → Paketler ekranına girilir.
-3. `POST /v1/webhooks` (veya geliştirici paneli) ile `https://pok.com.tr/api/webhooks/shopier` adresine `order.created`, `order.fulfilled`, `refund.requested`, `refund.updated` abonelikleri tanımlanır ve dönen `token` `SHOPIER_WEBHOOK_TOKEN` sırrına kaydedilir.
+1. Shopier hesabında **2FA** etkinleştirilir ve **Kişisel Erişim Anahtarı (PAT)** oluşturulur (kendi tekil mağazası için OAuth App Store uygulaması zorunlu değildir).
+2. Her POK paketi Shopier mağazasında dijital/hizmet ürünü olarak açılır; ürün açıklamasında ve `customNote` alanında müşteriden **POK Sipariş Numarası (`ORD-...`)** girmesi istenir ve ürün `url` (`https://www.shopier.com/...`) ile `shopierProductRef` (Ürün ID) değerleri POK Yönetici Paneli → Paketler ekranına girilir. *(Not: `GET /products` API'si mağaza iznine bağlı olarak `403` dönse bile, yönetici panelinden manuel tanımlanan ürün ID + checkout URL ile ödeme ve `GET /orders/{id}` doğrulaması ayrıştırılmıştır.)*
+3. Canlı HTTPS adresi yayına alındığında PAT ile doğrudan `POST https://api.shopier.com/v1/webhooks` çağrısı yapılarak `order.created`, `order.fulfilled`, `order.addressUpdated`, `refund.requested`, `refund.updated` olayları `https://pok.com.tr/api/webhooks/shopier` hedefine kaydedilir:
+   - Örnek istek gövdesi: `{ "event": "order.created", "url": "https://pok.com.tr/api/webhooks/shopier" }`
+   - İlk başarılı `POST /v1/webhooks` yanıtında dönen **`token`** değeri sonraki `GET /webhooks` listelemelerinde gizlenebileceği için **yalnızca** `SHOPIER_WEBHOOK_TOKEN` (Workers Secret / `.env.local`) içine kaydedilir.
+   - **Durum:** Canlı HTTPS uç noktası henüz deploy edilmediği için webhook aboneliği henüz oluşturulmamıştır.

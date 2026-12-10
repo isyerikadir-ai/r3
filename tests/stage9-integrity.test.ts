@@ -595,6 +595,9 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
           configured: true,
           authOk: true,
           ok: true,
+          catalogApiReady: true,
+          paymentVerificationReady: true,
+          webhookReadReady: true,
           ordersRead: { ok: true, status: 200, errorCode: null },
           webhooksRead: { ok: true, status: 200, errorCode: null, count: 0 },
           productsRead: { ok: true, status: 200, errorCode: null },
@@ -1194,6 +1197,9 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
           configured: true,
           authOk: true,
           ok: true,
+          catalogApiReady: true,
+          paymentVerificationReady: true,
+          webhookReadReady: true,
           ordersRead: { ok: true, status: 200, errorCode: null },
           webhooksRead: { ok: true, status: 200, errorCode: null, count: 0 },
           productsRead: { ok: true, status: 200, errorCode: null },
@@ -1317,6 +1323,9 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
       const partialRes = await getShopierApiClient().checkConnectionReadOnly();
       expect(partialRes.authOk).toBe(true);
       expect(partialRes.ok).toBe(false);
+      expect(partialRes.catalogApiReady).toBe(false);
+      expect(partialRes.paymentVerificationReady).toBe(true);
+      expect(partialRes.webhookReadReady).toBe(true);
       expect(partialRes.ordersRead.ok).toBe(true);
       expect(partialRes.webhooksRead.ok).toBe(true);
       expect(partialRes.webhooksRead.count).toBe(1);

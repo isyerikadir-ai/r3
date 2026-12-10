@@ -66,6 +66,9 @@ export interface ShopierConnectionCheckResult {
   configured: boolean;
   authOk: boolean;
   ok: boolean;
+  catalogApiReady: boolean;
+  paymentVerificationReady: boolean;
+  webhookReadReady: boolean;
   ordersRead: ShopierEndpointProbe;
   webhooksRead: ShopierEndpointProbe & { count: number };
   productsRead: ShopierEndpointProbe;
@@ -257,6 +260,9 @@ class RestShopierApiClient implements IShopierApiClient {
         configured: false,
         authOk: false,
         ok: false,
+        catalogApiReady: false,
+        paymentVerificationReady: false,
+        webhookReadReady: false,
         ordersRead: { ok: false, status: null, errorCode: "PAT_MISSING" },
         webhooksRead: { ok: false, status: null, errorCode: "PAT_MISSING", count: 0 },
         productsRead: { ok: false, status: null, errorCode: "PAT_MISSING" },
@@ -335,6 +341,9 @@ class RestShopierApiClient implements IShopierApiClient {
       configured: true,
       authOk,
       ok: fullyReady,
+      catalogApiReady: productsRes.ok,
+      paymentVerificationReady: authOk && ordersRes.ok,
+      webhookReadReady: authOk && webhooksRes.ok,
       ordersRead: { ok: ordersRes.ok, status: ordersRes.status, errorCode: ordersRes.errorCode },
       webhooksRead: webhooksRes,
       productsRead: { ok: productsRes.ok, status: productsRes.status, errorCode: productsRes.errorCode },

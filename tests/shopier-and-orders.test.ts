@@ -180,6 +180,9 @@ class FixtureShopierClient implements IShopierApiClient {
       configured: this.configured,
       authOk: this.configured,
       ok: this.configured,
+      catalogApiReady: this.configured,
+      paymentVerificationReady: this.configured,
+      webhookReadReady: this.configured,
       ordersRead: { ok: this.configured, status: this.configured ? 200 : null, errorCode: null },
       webhooksRead: {
         ok: this.configured,

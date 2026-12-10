@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { eq } from "drizzle-orm";
 import {
   Form,
   useActionData,
@@ -26,6 +27,7 @@ import { formatCurrencyTry, formatDateTimeIstanbul } from "~/lib/format";
 import { buildPageMeta } from "~/lib/seo";
 import { requirePermission } from "~/server/auth/session";
 import { getLocalDatabase } from "~/server/db/client";
+import { serviceProducts } from "~/server/db/schema";
 import {
   adminRequeryShopierOrder,
   adminVerifyAndLinkOrderManual,
@@ -35,6 +37,7 @@ import { assertSameOrigin, recordAuditLog } from "~/server/services/security";
 import {
   getShopierApiClient,
   getShopierConfig,
+  sanitizeShopierCheckoutUrl,
   type ShopierConnectionCheckResult,
   type ShopierOrderRecord,
 } from "~/server/services/shopier";
@@ -51,19 +54,31 @@ export function meta() {
 export async function loader({ request }: LoaderFunctionArgs) {
   await requirePermission(request, "manage_orders");
   const { db } = getLocalDatabase();
-  const [queue, shopierConfig] = await Promise.all([
+  const [queue, shopierConfig, activeProducts] = await Promise.all([
     listOrdersAndShopierQueueForAdmin(db),
     Promise.resolve(getShopierConfig()),
+    db.select().from(serviceProducts).where(eq(serviceProducts.isActive, true)),
   ]);
 
   const linkableOrders = queue.orders.filter(
     (o) => o.status !== "paid" && o.status !== "cancelled" && o.status !== "refunded",
+  );
+  const readyProducts = activeProducts.filter(
+    (p) =>
+      Boolean(p.shopierProductRef?.trim()) &&
+      Boolean(sanitizeShopierCheckoutUrl(p.shopierCheckoutUrl)) &&
+      p.priceKurus !== null &&
+      p.priceKurus > 0,
   );
 
   return {
     ...queue,
     linkableOrders,
     shopierConfig,
+    packageReadiness: {
+      activeCount: activeProducts.length,
+      readyCount: readyProducts.length,
+    },
   };
 }
 
@@ -160,7 +175,7 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function YonetimShopierOdemeleriPage() {
-  const { orders, linkableOrders, webhooks, payments, shopierConfig } =
+  const { orders, linkableOrders, webhooks, payments, shopierConfig, packageReadiness } =
     useLoaderData<typeof loader>();
   const actionData = useActionData<{
     ok?: string;
@@ -230,6 +245,72 @@ export default function YonetimShopierOdemeleriPage() {
             <Badge variant={linkableOrders.length > 0 ? "brand" : "neutral"}>
               Eşleşmemiş Sipariş: {linkableOrders.length}
             </Badge>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">1. API Bağlantısı</div>
+              <div className="font-semibold mt-1">
+                {actionData?.connectionStatus
+                  ? actionData.connectionStatus.authOk
+                    ? "Doğrulandı"
+                    : "Başarısız"
+                  : shopierConfig.patConfigured
+                    ? "PAT Tanımlı (Test Ediniz)"
+                    : "PAT Eksik"}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">2. Ürün API İzni</div>
+              <div className="font-semibold mt-1">
+                {actionData?.connectionStatus
+                  ? actionData.connectionStatus.catalogApiReady
+                    ? "Açık (200)"
+                    : `Kısıtlı (${actionData.connectionStatus.productsStatus ?? "-"})`
+                  : "Kontrol Edilmedi"}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">3. Paket Ürün Eşleştirmeleri</div>
+              <div className="font-semibold mt-1">
+                {packageReadiness.readyCount} / {packageReadiness.activeCount} Aktif Paket Hazır
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">4. Checkout Yapılandırması</div>
+              <div className="font-semibold mt-1">
+                {packageReadiness.readyCount > 0
+                  ? "Aktif (shopier.com URL + ID)"
+                  : "Eksik (URL/ID Giriniz)"}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">5. Sipariş Doğrulama</div>
+              <div className="font-semibold mt-1">
+                {actionData?.connectionStatus
+                  ? actionData.connectionStatus.paymentVerificationReady
+                    ? "Hazır (GET /orders 200)"
+                    : "Yetkisiz / Hatalı"
+                  : shopierConfig.patConfigured
+                    ? "PAT Hazır"
+                    : "PAT Eksik"}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">6. Webhook Yapılandırması</div>
+              <div className="font-semibold mt-1">
+                {shopierConfig.webhookTokenConfigured ? "Token Tanımlı" : "Henüz Yapılandırılmadı"}
+                {actionData?.connectionStatus
+                  ? ` (Kayıt: ${actionData.connectionStatus.webhookCount})`
+                  : ""}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] sm:col-span-2">
+              <div className="text-[var(--color-text-muted)]">7. Gerçek Ödeme Testi</div>
+              <div className="font-semibold mt-1 text-amber-300">
+                Henüz Yapılmadı — Canlı HTTPS Adresi ve Doğrulanmış Sipariş Bekleniyor
+              </div>
+            </div>
           </div>
 
           {actionData?.connectionStatus && (
