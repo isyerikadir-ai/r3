@@ -32,7 +32,12 @@ import {
   listOrdersAndShopierQueueForAdmin,
 } from "~/server/repositories/orderRepository";
 import { assertSameOrigin, recordAuditLog } from "~/server/services/security";
-import { getShopierApiClient, getShopierConfig, type ShopierOrderRecord } from "~/server/services/shopier";
+import {
+  getShopierApiClient,
+  getShopierConfig,
+  type ShopierConnectionCheckResult,
+  type ShopierOrderRecord,
+} from "~/server/services/shopier";
 
 export function meta() {
   return buildPageMeta({
@@ -84,7 +89,9 @@ export async function action({ request }: ActionFunctionArgs) {
         description: conn.message,
         request,
       });
-      return conn.ok ? { ok: conn.message } : { error: conn.message };
+      return conn.ok
+        ? { ok: conn.message, connectionStatus: conn }
+        : { error: conn.message, connectionStatus: conn };
     }
 
     if (intent === "list-recent-shopier") {
@@ -160,6 +167,7 @@ export default function YonetimShopierOdemeleriPage() {
     error?: string;
     inspectedOrder?: ShopierOrderRecord;
     recentShopierOrders?: ShopierOrderRecord[];
+    connectionStatus?: ShopierConnectionCheckResult;
   }>();
   const navigation = useNavigation();
   const isSubmitting = navigation.state === "submitting";
@@ -203,7 +211,7 @@ export default function YonetimShopierOdemeleriPage() {
           description="Yalnızca salt-okunur GET uçlarını çağırır; token değerleri hiçbir zaman tarayıcıya veya loglara gönderilmez."
         />
         <CardBody className="space-y-4">
-          <div className="flex flex-wrap gap-3">
+          <div className="flex flex-wrap gap-3 items-center">
             <Form method="post">
               <input type="hidden" name="intent" value="test-connection" />
               <Button type="submit" variant="secondary" loading={isSubmitting}>
@@ -216,7 +224,44 @@ export default function YonetimShopierOdemeleriPage() {
                 Son Shopier Siparişlerini Listele
               </Button>
             </Form>
+            <Badge variant={reviewWebhooks.length > 0 ? "warning" : "neutral"}>
+              İnceleme Bekleyen Bildirim: {reviewWebhooks.length}
+            </Badge>
+            <Badge variant={linkableOrders.length > 0 ? "brand" : "neutral"}>
+              Eşleşmemiş Sipariş: {linkableOrders.length}
+            </Badge>
           </div>
+
+          {actionData?.connectionStatus && (
+            <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[var(--color-text)]">
+                  Salt-Okunur API Yetenek Durumu
+                </span>
+                <span className="text-[var(--color-text-muted)]">
+                  Son kontrol: {formatDateTimeIstanbul(actionData.connectionStatus.checkedAtIso)}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Badge variant={actionData.connectionStatus.authOk ? "success" : "danger"}>
+                  Kimlik: {actionData.connectionStatus.authOk ? "Başarılı" : "Başarısız"}
+                </Badge>
+                <Badge variant={actionData.connectionStatus.ordersRead.ok ? "success" : "danger"}>
+                  Sipariş Okuma ({actionData.connectionStatus.ordersStatus ?? "-"})
+                </Badge>
+                <Badge variant={actionData.connectionStatus.webhooksRead.ok ? "success" : "danger"}>
+                  Webhook Okuma ({actionData.connectionStatus.webhooksStatus ?? "-"} · Kayıt:{" "}
+                  {actionData.connectionStatus.webhookCount})
+                </Badge>
+                <Badge variant={actionData.connectionStatus.productsRead.ok ? "success" : "danger"}>
+                  Ürün Okuma ({actionData.connectionStatus.productsStatus ?? "-"})
+                </Badge>
+                <Badge variant={actionData.connectionStatus.shopOwnerRead.ok ? "success" : "danger"}>
+                  Mağaza Bilgisi ({actionData.connectionStatus.shopOwnerStatus ?? "-"})
+                </Badge>
+              </div>
+            </div>
+          )}
 
           {actionData?.recentShopierOrders && (
             <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-4">

@@ -178,11 +178,23 @@ class FixtureShopierClient implements IShopierApiClient {
   async checkConnectionReadOnly() {
     return {
       configured: this.configured,
+      authOk: this.configured,
       ok: this.configured,
+      ordersRead: { ok: this.configured, status: this.configured ? 200 : null, errorCode: null },
+      webhooksRead: {
+        ok: this.configured,
+        status: this.configured ? 200 : null,
+        errorCode: null,
+        count: 0,
+      },
+      productsRead: { ok: this.configured, status: this.configured ? 200 : null, errorCode: null },
+      shopOwnerRead: { ok: this.configured, status: this.configured ? 200 : null, errorCode: null },
       ordersStatus: this.configured ? 200 : null,
       webhooksStatus: this.configured ? 200 : null,
       productsStatus: this.configured ? 200 : null,
+      shopOwnerStatus: this.configured ? 200 : null,
       webhookCount: 0,
+      checkedAtIso: new Date().toISOString(),
       message: this.configured ? "Fixture OK" : "Not configured",
     };
   }

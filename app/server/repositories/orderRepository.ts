@@ -113,9 +113,10 @@ export async function createPokOrderForCustomer(
     throw new Error("Bu hizmet paketinin TL fiyatı henüz belirlenmediği için sipariş başlatılamaz.");
   }
   const checkoutUrl = sanitizeShopierCheckoutUrl(product.shopierCheckoutUrl);
-  if (!checkoutUrl) {
+  const shopierProductRef = product.shopierProductRef?.trim() || "";
+  if (!checkoutUrl || !shopierProductRef) {
     throw new Error(
-      "Bu paket için Shopier ödeme sayfası bağlantısı henüz yapılandırılmamıştır; sahte ödeme başlatılmaz.",
+      "Bu paket için geçerli Shopier ürün kimliği (ID) veya ödeme sayfası bağlantısı yapılandırılmamıştır; sahte ödeme başlatılmaz.",
     );
   }
 

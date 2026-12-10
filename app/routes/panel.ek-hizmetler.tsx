@@ -36,7 +36,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
     .filter((p) => p.isActive)
     .map((p) => ({
       ...p,
-      hasCheckoutUrl: Boolean(sanitizeShopierCheckoutUrl(p.shopierCheckoutUrl)),
+      hasCheckoutUrl: Boolean(
+        sanitizeShopierCheckoutUrl(p.shopierCheckoutUrl) && p.shopierProductRef?.trim(),
+      ),
     }));
 
   return {

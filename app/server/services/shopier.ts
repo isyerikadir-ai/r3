@@ -56,13 +56,26 @@ export interface ShopierRefundRecord {
   note?: string | null;
 }
 
+export interface ShopierEndpointProbe {
+  ok: boolean;
+  status: number | null;
+  errorCode: string | null;
+}
+
 export interface ShopierConnectionCheckResult {
   configured: boolean;
+  authOk: boolean;
   ok: boolean;
+  ordersRead: ShopierEndpointProbe;
+  webhooksRead: ShopierEndpointProbe & { count: number };
+  productsRead: ShopierEndpointProbe;
+  shopOwnerRead: ShopierEndpointProbe;
   ordersStatus: number | null;
   webhooksStatus: number | null;
   productsStatus: number | null;
+  shopOwnerStatus: number | null;
   webhookCount: number;
+  checkedAtIso: string;
   message: string;
 }
 
@@ -99,6 +112,10 @@ export function sanitizeShopierCheckoutUrl(input: string | null | undefined): st
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "https:") return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "shopier.com" && !host.endsWith(".shopier.com")) {
+      return null;
+    }
     return parsed.toString();
   } catch {
     return null;
@@ -234,20 +251,28 @@ class RestShopierApiClient implements IShopierApiClient {
 
   async checkConnectionReadOnly(): Promise<ShopierConnectionCheckResult> {
     const pat = this.getPat();
+    const checkedAtIso = new Date().toISOString();
     if (!pat) {
       return {
         configured: false,
+        authOk: false,
         ok: false,
+        ordersRead: { ok: false, status: null, errorCode: "PAT_MISSING" },
+        webhooksRead: { ok: false, status: null, errorCode: "PAT_MISSING", count: 0 },
+        productsRead: { ok: false, status: null, errorCode: "PAT_MISSING" },
+        shopOwnerRead: { ok: false, status: null, errorCode: "PAT_MISSING" },
         ordersStatus: null,
         webhooksStatus: null,
         productsStatus: null,
+        shopOwnerStatus: null,
         webhookCount: 0,
+        checkedAtIso,
         message: "SHOPIER_PAT tanımlı olmadığı için bağlantı kontrolü yapılamadı.",
       };
     }
 
     const { apiBaseUrl } = getShopierConfig();
-    const probe = async (path: string) => {
+    const probe = async (path: string): Promise<ShopierEndpointProbe & { count: number }> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 3500);
       try {
@@ -257,35 +282,74 @@ class RestShopierApiClient implements IShopierApiClient {
           signal: controller.signal,
         });
         let count = 0;
-        if (res.ok) {
-          const data = (await res.json()) as unknown;
-          if (Array.isArray(data)) count = data.length;
+        let errorCode: string | null = null;
+        const rawText = await res.text();
+        try {
+          const data = JSON.parse(rawText) as unknown;
+          if (res.ok && Array.isArray(data)) {
+            count = data.length;
+          } else if (!res.ok && data && typeof data === "object" && !Array.isArray(data)) {
+            const errField = (data as Record<string, unknown>).error;
+            if (typeof errField === "string" && /^[a-zA-Z0-9_-]{2,40}$/.test(errField)) {
+              errorCode = errField;
+            }
+          }
+        } catch {
+          // JSON olmayan gövdeler güvenli biçimde yoksayılır; kişisel veri loglanmaz.
         }
-        return { status: res.status, count };
+        if (!res.ok && !errorCode) {
+          errorCode = `HTTP_${res.status}`;
+        }
+        return { ok: res.status === 200, status: res.status, errorCode, count };
       } catch {
-        return { status: 0, count: 0 };
+        return { ok: false, status: 0, errorCode: "NETWORK_OR_TIMEOUT", count: 0 };
       } finally {
         clearTimeout(timer);
       }
     };
 
-    const [ordersRes, webhooksRes, productsRes] = await Promise.all([
+    // Not: `/shop/owner` yanıtından kişisel veri (ad, soyad, banka, iletişim) KESİNLİKLE okunmaz/saklanmaz;
+    // yalnızca HTTP 200 / hata kodu kontrol edilir.
+    const [ordersRes, webhooksRes, productsRes, shopOwnerRes] = await Promise.all([
       probe("/orders?limit=1"),
       probe("/webhooks"),
       probe("/products?limit=1"),
+      probe("/shop/owner"),
     ]);
 
-    const ok = ordersRes.status === 200 && webhooksRes.status === 200;
+    const authOk =
+      ordersRes.ok || webhooksRes.ok || productsRes.ok || shopOwnerRes.ok;
+    const fullyReady =
+      authOk && ordersRes.ok && webhooksRes.ok && productsRes.ok && shopOwnerRes.ok;
+
+    let message: string;
+    if (fullyReady) {
+      message = `Shopier REST API v1 tüm salt-okunur uçları doğrulandı (orders: 200, webhooks: 200 [kayıt: ${webhooksRes.count}], products: 200, shop/owner: 200).`;
+    } else if (authOk) {
+      message = `Shopier API kimlik doğrulaması kısmi başarılı; ancak tüm yetkiler hazır değil (orders: ${ordersRes.status}, webhooks: ${webhooksRes.status}, products: ${productsRes.status}${productsRes.errorCode ? ` [${productsRes.errorCode}]` : ""}, shop/owner: ${shopOwnerRes.status}).`;
+    } else {
+      message = `Shopier API kimlik doğrulaması başarısız (orders: ${ordersRes.status}, webhooks: ${webhooksRes.status}, products: ${productsRes.status}, shop/owner: ${shopOwnerRes.status}).`;
+    }
+
     return {
       configured: true,
-      ok,
+      authOk,
+      ok: fullyReady,
+      ordersRead: { ok: ordersRes.ok, status: ordersRes.status, errorCode: ordersRes.errorCode },
+      webhooksRead: webhooksRes,
+      productsRead: { ok: productsRes.ok, status: productsRes.status, errorCode: productsRes.errorCode },
+      shopOwnerRead: {
+        ok: shopOwnerRes.ok,
+        status: shopOwnerRes.status,
+        errorCode: shopOwnerRes.errorCode,
+      },
       ordersStatus: ordersRes.status,
       webhooksStatus: webhooksRes.status,
       productsStatus: productsRes.status,
+      shopOwnerStatus: shopOwnerRes.status,
       webhookCount: webhooksRes.count,
-      message: ok
-        ? `Shopier REST API v1 salt-okunur bağlantısı doğrulandı (orders: ${ordersRes.status}, webhooks: ${webhooksRes.status}, kayıtlı webhook: ${webhooksRes.count}, products: ${productsRes.status}).`
-        : `Shopier API bağlantısı kısmi veya başarısız (orders: ${ordersRes.status}, webhooks: ${webhooksRes.status}, products: ${productsRes.status}).`,
+      checkedAtIso,
+      message,
     };
   }
 }

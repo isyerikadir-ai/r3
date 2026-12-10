@@ -67,6 +67,8 @@ import { InMemoryPrivateStorageAdapter, R2PrivateStorageAdapter } from "~/server
 import {
   computeShopierWebhookSignature,
   getShopierApiClient,
+  sanitizeShopierCheckoutUrl,
+  verifyShopierWebhookSignature,
   type IShopierApiClient,
 } from "~/server/services/shopier";
 import type { WorkerEnv } from "../workers/app";
@@ -591,11 +593,18 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
       async checkConnectionReadOnly() {
         return {
           configured: true,
+          authOk: true,
           ok: true,
+          ordersRead: { ok: true, status: 200, errorCode: null },
+          webhooksRead: { ok: true, status: 200, errorCode: null, count: 0 },
+          productsRead: { ok: true, status: 200, errorCode: null },
+          shopOwnerRead: { ok: true, status: 200, errorCode: null },
           ordersStatus: 200,
           webhooksStatus: 200,
           productsStatus: 200,
+          shopOwnerStatus: 200,
           webhookCount: 0,
+          checkedAtIso: new Date().toISOString(),
           message: "OK",
         };
       },
@@ -1183,11 +1192,18 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
       async checkConnectionReadOnly() {
         return {
           configured: true,
+          authOk: true,
           ok: true,
+          ordersRead: { ok: true, status: 200, errorCode: null },
+          webhooksRead: { ok: true, status: 200, errorCode: null, count: 0 },
+          productsRead: { ok: true, status: 200, errorCode: null },
+          shopOwnerRead: { ok: true, status: 200, errorCode: null },
           ordersStatus: 200,
           webhooksStatus: 200,
           productsStatus: 200,
+          shopOwnerStatus: 200,
           webhookCount: 0,
+          checkedAtIso: new Date().toISOString(),
           message: "OK",
         };
       },
@@ -1245,6 +1261,137 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
       expect(conn.ok).toBe(false);
     } finally {
       if (prevPat !== undefined) process.env.SHOPIER_PAT = prevPat;
+    }
+  });
+
+  it("16. Shopier endpoint-bazlı bağlantı kontrolü (PAT eksik/geçersiz/403/200), eksik ürün ID engeli ve ham body imza doğrulaması", async () => {
+    useTempDb();
+    const { adapter, db } = getLocalDatabase();
+    const adminId = await seedAdmin();
+    const c1 = await createVerifiedCustomer("shp16@example.com", "Shopier Test");
+    const prevPat = process.env.SHOPIER_PAT;
+    const prevFetch = globalThis.fetch;
+
+    try {
+      // A) PAT geçersiz (401 across all endpoints) -> authOk=false, ok=false
+      process.env.SHOPIER_PAT = "dummy-invalid-pat-for-unit-test";
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: "unauthorized" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        })) as typeof fetch;
+
+      const unauthRes = await getShopierApiClient().checkConnectionReadOnly();
+      expect(unauthRes.configured).toBe(true);
+      expect(unauthRes.authOk).toBe(false);
+      expect(unauthRes.ok).toBe(false);
+      expect(unauthRes.ordersStatus).toBe(401);
+
+      // B) Orders=200, Webhooks=200, Products=403, Shop/Owner=200 -> authOk=true ANCAK products 403 olduğu için ok=false!
+      //    Ayrıca /shop/owner içindeki kişisel veriler sonuca kesinlikle sızmaz.
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (urlStr.includes("/orders")) {
+          return new Response("[]", { status: 200 });
+        }
+        if (urlStr.includes("/webhooks")) {
+          return new Response(JSON.stringify([{ id: "wh-1" }]), { status: 200 });
+        }
+        if (urlStr.includes("/products")) {
+          return new Response(JSON.stringify({ error: "forbidden" }), { status: 403 });
+        }
+        if (urlStr.includes("/shop/owner")) {
+          return new Response(
+            JSON.stringify({
+              id: 12345,
+              firstName: "GIZLI_AD",
+              lastName: "GIZLI_SOYAD",
+              bankAccount: "TR0000000000000",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response("{}", { status: 404 });
+      }) as typeof fetch;
+
+      const partialRes = await getShopierApiClient().checkConnectionReadOnly();
+      expect(partialRes.authOk).toBe(true);
+      expect(partialRes.ok).toBe(false);
+      expect(partialRes.ordersRead.ok).toBe(true);
+      expect(partialRes.webhooksRead.ok).toBe(true);
+      expect(partialRes.webhooksRead.count).toBe(1);
+      expect(partialRes.productsRead).toEqual({ ok: false, status: 403, errorCode: "forbidden" });
+      expect(partialRes.shopOwnerRead.ok).toBe(true);
+      const serialized = JSON.stringify(partialRes);
+      expect(serialized).not.toContain("GIZLI_AD");
+      expect(serialized).not.toContain("TR0000000000000");
+
+      // C) Tüm 4 endpoint 200 döndüğünde ok=true olur
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (urlStr.includes("/products")) return new Response("[]", { status: 200 });
+        if (urlStr.includes("/orders")) return new Response("[]", { status: 200 });
+        if (urlStr.includes("/webhooks")) return new Response("[]", { status: 200 });
+        if (urlStr.includes("/shop/owner")) return new Response(JSON.stringify({ id: 1 }), { status: 200 });
+        return new Response("{}", { status: 404 });
+      }) as typeof fetch;
+
+      const fullRes = await getShopierApiClient().checkConnectionReadOnly();
+      expect(fullRes.ok).toBe(true);
+      expect(fullRes.authOk).toBe(true);
+
+      // D) shopierProductRef eksik olan pakette sipariş başlatılamaz & non-Shopier URL reddedilir
+      expect(sanitizeShopierCheckoutUrl("https://evil.example.com/pay")).toBeNull();
+      expect(sanitizeShopierCheckoutUrl("https://www.shopier.com/123456")).toBe(
+        "https://www.shopier.com/123456",
+      );
+
+      const [supCat] = await db
+        .select()
+        .from(serviceCategories)
+        .where(eq(serviceCategories.slug, "support_monthly"))
+        .limit(1);
+      const missingRefProd = await createServiceProduct(
+        db,
+        {
+          categoryId: supCat!.id,
+          slug: "no-ref-pkg",
+          name: "Ürün ID Eksik Paket",
+          description: "Test",
+          priceKurus: 100_000,
+          vatDisplayMode: "excluded_note",
+          revisionLimit: null,
+          pageLimit: null,
+          supportMinutes: 120,
+          extraMinutesAmount: null,
+          isActive: true,
+          shopierProductRef: null,
+          shopierCheckoutUrl: "https://www.shopier.com/123456",
+          includedFeatures: [],
+          excludedFeatures: [],
+        },
+        { userId: adminId, role: "admin" },
+      );
+
+      await expect(
+        createPokOrderForCustomer(db, adapter, {
+          customerId: c1.customer.id,
+          customerCode: c1.customerCode,
+          customerEmail: c1.user.email,
+          productId: missingRefProd,
+        }),
+      ).rejects.toThrow("ürün kimliği (ID)");
+
+      // E) Ham body değiştirildiğinde webhook HMAC-SHA256 imzası reddedilir
+      const rawBody = JSON.stringify({ event: "order.created", data: { id: "1001" } });
+      const sig = computeShopierWebhookSignature(rawBody, "wh-secret-2026");
+      expect(verifyShopierWebhookSignature(rawBody, sig, "wh-secret-2026")).toBe(true);
+      expect(verifyShopierWebhookSignature(rawBody + " ", sig, "wh-secret-2026")).toBe(false);
+      expect(verifyShopierWebhookSignature(rawBody, "non-hex-sig", "wh-secret-2026")).toBe(false);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevPat === undefined) delete process.env.SHOPIER_PAT;
+      else process.env.SHOPIER_PAT = prevPat;
     }
   });
 });

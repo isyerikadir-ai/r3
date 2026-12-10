@@ -62,7 +62,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
       revisionLimit: p.revisionLimit,
       supportMinutes: p.supportMinutes,
       extraMinutesAmount: p.extraMinutesAmount,
-      hasCheckoutUrl: Boolean(sanitizeShopierCheckoutUrl(p.shopierCheckoutUrl)),
+      hasCheckoutUrl: Boolean(
+        sanitizeShopierCheckoutUrl(p.shopierCheckoutUrl) && p.shopierProductRef?.trim(),
+      ),
       includedFeatures: p.includedFeatures,
       excludedFeatures: p.excludedFeatures,
     }));

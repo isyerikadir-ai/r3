@@ -583,6 +583,7 @@ describe("POK Aşama 6 — Destek Talepleri, Misafir Destek, WhatsApp, Randevu T
         pageLimit: null,
         supportMinutes: 120,
         extraMinutesAmount: null,
+        shopierProductRef: "SHP-999001",
         shopierCheckoutUrl: "https://www.shopier.com/999001",
         isActive: true,
         includedFeatures: ["120 dk"],
