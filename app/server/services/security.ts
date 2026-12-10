@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { AppDatabase } from "~/server/db/client";
+import type { AppDatabase, AtomicSqlStep } from "~/server/db/ports";
 import { auditLogs, consentRecords } from "~/server/db/schema";
 
 const NEVER_INDEX_PATHS = new Set([
@@ -102,20 +102,41 @@ export function assertSameOrigin(request: Request): boolean {
   return origin === reqOrigin;
 }
 
-export async function recordAuditLog(
-  db: AppDatabase,
-  params: {
-    actorUserId?: string | null;
-    actorRole?: string | null;
-    action: string;
-    targetType: string;
-    targetId: string;
-    outcome?: "success" | "failed" | "denied";
-    description?: string | null;
-    details?: Record<string, unknown>;
-    request?: Request;
-  },
-) {
+export interface AuditLogInput {
+  actorUserId?: string | null;
+  actorRole?: string | null;
+  action: string;
+  targetType: string;
+  targetId: string;
+  outcome?: "success" | "failed" | "denied";
+  description?: string | null;
+  details?: Record<string, unknown>;
+  request?: Request;
+  nowMs?: number;
+}
+
+export function buildAuditLogStep(params: AuditLogInput): AtomicSqlStep {
+  return {
+    sql: `INSERT INTO audit_logs
+          (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, details_json, ip_hash, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    params: [
+      crypto.randomUUID(),
+      params.actorUserId ?? null,
+      params.actorRole ?? null,
+      params.action,
+      params.targetType,
+      params.targetId,
+      params.outcome ?? "success",
+      params.description ?? null,
+      params.details ? JSON.stringify(params.details) : null,
+      params.request ? hashClientIp(params.request) : null,
+      params.nowMs ?? Date.now(),
+    ],
+  };
+}
+
+export async function recordAuditLog(db: AppDatabase, params: AuditLogInput) {
   await db.insert(auditLogs).values({
     id: randomUUID(),
     actorUserId: params.actorUserId ?? null,

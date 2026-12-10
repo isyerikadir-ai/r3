@@ -1,17 +1,17 @@
 import { drizzle } from "drizzle-orm/d1";
-import { registerDbAdapter } from "~/server/db/ports";
 import { buildBaseSeedStatements } from "~/server/db/baseSeed";
-import type {
-  BookAppointmentAtomicInput,
-  BookAppointmentAtomicResult,
-  CancelAppointmentAtomicInput,
-  CancelAppointmentAtomicResult,
-  DeductSupportMinutesInput,
-  DeductSupportMinutesResult,
-  AtomicExecutionOptions,
-  AtomicSqlStep,
-  IDatabaseAdapter,
-  TokenConsumeStatus,
+import {
+  registerDbAdapter,
+  type AtomicExecutionOptions,
+  type AtomicSqlStep,
+  type BookAppointmentAtomicInput,
+  type BookAppointmentAtomicResult,
+  type CancelAppointmentAtomicInput,
+  type CancelAppointmentAtomicResult,
+  type DeductSupportMinutesInput,
+  type DeductSupportMinutesResult,
+  type IDatabaseAdapter,
+  type TokenConsumeStatus,
 } from "~/server/db/ports";
 import * as schema from "~/server/db/schema";
 import {
@@ -58,20 +58,33 @@ export class D1DatabaseAdapter implements IDatabaseAdapter {
   }
 
   async executeAtomic(steps: AtomicSqlStep[], options?: AtomicExecutionOptions): Promise<void> {
-    if (options?.injectFailureAtStep !== undefined) {
-      throw new Error("Failure injection is only available for local SQLite.");
+    if (steps.length === 0) return;
+    await this.ensureBaseSeeded();
+
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < steps.length; i++) {
+      if (options?.injectFailureAtStep === i) {
+        // Testlerde atomik geri almayı D1 batch içinde tetiklemek için NOT NULL kısıtı ihlali üretilir.
+        stmts.push(
+          this.d1
+            .prepare(
+              `INSERT INTO audit_logs (id, action, target_type, target_id, outcome, created_at)
+               VALUES (?, 'FAULT_INJECTION_TEST', 'test', NULL, 'failed', ?)`,
+            )
+            .bind(crypto.randomUUID(), Date.now()),
+        );
+      }
+      const step = steps[i]!;
+      stmts.push(this.d1.prepare(step.sql).bind(...step.params));
     }
-    const statements: D1PreparedStatement[] = [];
-    for (const step of steps) {
-      statements.push(this.d1.prepare(step.sql).bind(...step.params));
-      if (step.minChanges !== undefined && step.minChanges > 0) {
-        // D1 batch rolls back the whole unit when the following NOT NULL assertion fails.
-        statements.push(this.d1.prepare(
-          `INSERT INTO project_status_history (id, project_id, to_status, created_at) SELECT NULL, NULL, NULL, NULL WHERE changes() < ?`,
-        ).bind(step.minChanges));
+
+    const results = await this.d1.batch(stmts);
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]!;
+      if (step.minChanges !== undefined && (results[i]?.meta?.changes ?? 0) < step.minChanges) {
+        throw new Error(step.conflictMessage ?? "Atomik işlem ön koşulu karşılanmadı.");
       }
     }
-    await this.d1.batch(statements);
   }
 
   /**
@@ -490,6 +503,33 @@ export class D1DatabaseAdapter implements IDatabaseAdapter {
       };
     }
 
+    if (input.completeSession && input.sessionId) {
+      const sessRow = await this.d1
+        .prepare(
+          `SELECT status, billing_settled, billed_minutes
+           FROM support_sessions
+           WHERE id = ?
+           LIMIT 1`,
+        )
+        .bind(input.sessionId)
+        .first<{ status: string; billing_settled: number; billed_minutes: number }>();
+
+      if (!sessRow) {
+        return {
+          ok: false,
+          reason: "invalid_minutes",
+          message: "Destek oturumu bulunamadı.",
+        };
+      }
+      if (sessRow.status === "completed" || sessRow.billing_settled === 1) {
+        return {
+          ok: true,
+          deducted: sessRow.billed_minutes,
+          duplicate: true,
+        };
+      }
+    }
+
     const now = Date.now();
     const { results: entRows } = await this.d1
       .prepare(
@@ -541,8 +581,21 @@ export class D1DatabaseAdapter implements IDatabaseAdapter {
       const usageKey =
         item.idx === 0 ? input.idempotencyKey : `${input.idempotencyKey}:part:${item.idx}`;
 
-      // Koşullu INSERT: Eğer eşzamanlı işlem bakiyeyi tükettiyse alt sorgu NULL döner ve
-      // NOT NULL kısıtı D1 batch içindeki tüm güncellemeleri otomatik geri alır (rollback).
+      const entitlementLookupExpr =
+        input.completeSession && input.sessionId
+          ? `(SELECT CASE WHEN s.status != 'completed' AND s.billing_settled = 0 THEN e.id END
+              FROM support_sessions s
+              JOIN support_entitlements e ON e.id = ?
+              WHERE s.id = ? AND e.status = 'active' AND (e.used_minutes + ?) <= e.total_minutes)`
+          : `(SELECT id FROM support_entitlements WHERE id = ? AND status = 'active' AND (used_minutes + ?) <= total_minutes)`;
+
+      const entitlementLookupParams =
+        input.completeSession && input.sessionId
+          ? [item.entitlementId, input.sessionId, item.chunk]
+          : [item.entitlementId, item.chunk];
+
+      // Koşullu INSERT: Eşzamanlı işlem bakiyeyi tükettiyse veya oturumu tamamladıysa
+      // alt sorgu NULL döner ve NOT NULL kısıtı D1 batch içindeki tüm güncellemeleri geri alır.
       stmts.push(
         this.d1
           .prepare(
@@ -550,14 +603,13 @@ export class D1DatabaseAdapter implements IDatabaseAdapter {
              (id, entitlement_id, customer_id, session_id, idempotency_key, delta_minutes, reason_type, note, actor_user_id, created_at)
              VALUES (
                ?,
-               (SELECT id FROM support_entitlements WHERE id = ? AND status = 'active' AND (used_minutes + ?) <= total_minutes),
+               ${entitlementLookupExpr},
                ?, ?, ?, ?, ?, ?, ?, ?
              )`,
           )
           .bind(
             crypto.randomUUID(),
-            item.entitlementId,
-            item.chunk,
+            ...entitlementLookupParams,
             input.customerId,
             input.sessionId ?? null,
             usageKey,
@@ -582,29 +634,61 @@ export class D1DatabaseAdapter implements IDatabaseAdapter {
     }
 
     if (input.sessionId) {
+      if (input.completeSession) {
+        stmts.push(
+          this.d1
+            .prepare(
+              `UPDATE support_sessions
+               SET status = 'completed',
+                   ended_at_utc = ?,
+                   paused_at_utc = NULL,
+                   paused_total_sec = ?,
+                   active_minutes = ?,
+                   billed_minutes = billed_minutes + ?,
+                   billing_settled = 1,
+                   resolution_summary = COALESCE(?, resolution_summary)
+               WHERE id = ? AND status != 'completed' AND billing_settled = 0`,
+            )
+            .bind(
+              input.completeSession.endedAtUtcMs,
+              input.completeSession.pausedTotalSec,
+              input.completeSession.activeMinutes,
+              input.minutesToDeduct,
+              input.completeSession.resolutionSummary ?? null,
+              input.sessionId,
+            ),
+        );
+      } else {
+        stmts.push(
+          this.d1
+            .prepare(
+              `UPDATE support_sessions
+               SET billed_minutes = billed_minutes + ?, billing_settled = 1
+               WHERE id = ?`,
+            )
+            .bind(input.minutesToDeduct, input.sessionId),
+        );
+      }
+    }
+
+    if (input.completeSession?.auditLogId) {
       stmts.push(
         this.d1
           .prepare(
-            `UPDATE support_sessions
-             SET billed_minutes = billed_minutes + ?, billing_settled = 1
-             WHERE id = ?`,
+            `INSERT INTO audit_logs
+             (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, ip_hash, created_at)
+             VALUES (?, ?, ?, 'SUPPORT_SESSION_COMPLETED', 'support_session', ?, 'success', ?, ?, ?)`,
           )
-          .bind(input.minutesToDeduct, input.sessionId),
+          .bind(
+            input.completeSession.auditLogId,
+            input.completeSession.auditActorUserId ?? null,
+            input.completeSession.auditActorRole ?? "support",
+            input.sessionId ?? input.customerId,
+            input.completeSession.auditDescription ?? "Destek oturumu tamamlandı.",
+            input.completeSession.auditIpHash ?? null,
+            now,
+          ),
       );
-    }
-
-    if (input.sessionId && input.completeSession) {
-      const settlement = input.completeSession;
-      stmts.push(this.d1.prepare(
-        `UPDATE support_sessions SET status = 'completed', ended_at_utc = ?, paused_at_utc = NULL, paused_total_sec = ?, active_minutes = ?, resolution_summary = COALESCE(?, resolution_summary) WHERE id = ? AND status <> 'completed'`,
-      ).bind(settlement.endedAtUtcMs, settlement.pausedTotalSec, settlement.activeMinutes, settlement.resolutionSummary ?? null, input.sessionId));
-      // D1 batch is atomic: fail the batch if the session was already completed or disappeared.
-      stmts.push(this.d1.prepare(
-        `INSERT INTO project_status_history (id, project_id, to_status, created_at) SELECT NULL, NULL, NULL, NULL WHERE changes() = 0`,
-      ));
-      stmts.push(this.d1.prepare(
-        `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, ip_hash, created_at) VALUES (?, ?, ?, 'SUPPORT_SESSION_COMPLETED', 'support_session', ?, 'success', ?, ?, ?)`,
-      ).bind(settlement.auditLogId ?? crypto.randomUUID(), settlement.auditActorUserId ?? null, settlement.auditActorRole ?? null, input.sessionId, settlement.auditDescription ?? "Destek oturumu tamamlandı.", settlement.auditIpHash ?? null, settlement.endedAtUtcMs));
     }
 
     try {

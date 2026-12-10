@@ -1,5 +1,5 @@
-import { and, desc, eq, ne } from "drizzle-orm";
-import type { AppDatabase } from "~/server/db/ports";
+import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import type { AppDatabase, AtomicExecutionOptions } from "~/server/db/ports";
 import { getAdapterForDb } from "~/server/db/client";
 import {
   privateFiles,
@@ -16,7 +16,7 @@ import {
   validatePrivateUploadFile,
   type IPrivateStorage,
 } from "~/server/services/privateFiles";
-import { hashClientIp, recordAuditLog } from "~/server/services/security";
+import { buildAuditLogStep, hashClientIp, recordAuditLog } from "~/server/services/security";
 
 export function getMaxUploadBytesLimit(): number {
   const raw = readServerSecret("R2_MAX_UPLOAD_BYTES");
@@ -41,6 +41,7 @@ export async function uploadPrivateFile(
     actorCustomerId?: string | null;
     maxBytes?: number;
     request?: Request;
+    atomicOptions?: AtomicExecutionOptions;
   },
 ) {
   let resolvedCustomerId: string | null = params.ownerCustomerId ?? null;
@@ -148,10 +149,33 @@ export async function uploadPrivateFile(
     throw err;
   }
 
-  await getAdapterForDb(db).executeAtomic([
-    { sql: `UPDATE private_files SET delete_status = 'active' WHERE id = ? AND delete_status = 'upload_pending'`, params: [fileId], minChanges: 1 },
-    { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, details_json, ip_hash, created_at) VALUES (?, ?, ?, 'PRIVATE_FILE_UPLOADED', 'private_file', ?, 'success', ?, ?, ?, ?)`, params: [crypto.randomUUID(), params.actorUserId, params.actorRole, fileId, `${validation.sanitizedName} (${validation.mimeType}, ${params.bytes.byteLength} bayt) özel depolamaya yüklendi.`, JSON.stringify({ scope: params.scope, driver: storage.driver, sizeBytes: params.bytes.byteLength }), params.request ? hashClientIp(params.request) : null, now.getTime()] },
-  ]);
+  await getAdapterForDb(db).executeAtomic(
+    [
+      {
+        sql: `UPDATE private_files SET delete_status = 'active' WHERE id = ? AND delete_status = 'upload_pending'`,
+        params: [fileId],
+        minChanges: 1,
+      },
+      {
+        sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, details_json, ip_hash, created_at) VALUES (?, ?, ?, 'PRIVATE_FILE_UPLOADED', 'private_file', ?, 'success', ?, ?, ?, ?)`,
+        params: [
+          crypto.randomUUID(),
+          params.actorUserId,
+          params.actorRole,
+          fileId,
+          `${validation.sanitizedName} (${validation.mimeType}, ${params.bytes.byteLength} bayt) özel depolamaya yüklendi.`,
+          JSON.stringify({
+            scope: params.scope,
+            driver: storage.driver,
+            sizeBytes: params.bytes.byteLength,
+          }),
+          params.request ? hashClientIp(params.request) : null,
+          now.getTime(),
+        ],
+      },
+    ],
+    params.atomicOptions,
+  );
 
   return {
     fileId,
@@ -270,6 +294,7 @@ export async function deletePrivateFileAuthorized(
     actorRole: AppRoleCode;
     actorCustomerId?: string | null;
     request?: Request;
+    atomicOptions?: AtomicExecutionOptions;
   },
 ) {
   const [file] = await db
@@ -309,10 +334,72 @@ export async function deletePrivateFileAuthorized(
     ]);
   }
   await storage.delete(file.r2Key);
-  await getAdapterForDb(db).executeAtomic([
-    { sql: `DELETE FROM private_files WHERE id = ? AND delete_status = 'delete_pending'`, params: [file.id], minChanges: 1 },
-    { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, ip_hash, created_at) VALUES (?, ?, ?, 'PRIVATE_FILE_DELETED', 'private_file', ?, 'success', ?, ?, ?)`, params: [crypto.randomUUID(), params.actorUserId, params.actorRole, file.id, `${file.originalFileName} özel depolamadan silindi.`, params.request ? hashClientIp(params.request) : null, Date.now()] },
-  ]);
+  await getAdapterForDb(db).executeAtomic(
+    [
+      {
+        sql: `DELETE FROM private_files WHERE id = ? AND delete_status = 'delete_pending'`,
+        params: [file.id],
+        minChanges: 1,
+      },
+      {
+        sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, ip_hash, created_at) VALUES (?, ?, ?, 'PRIVATE_FILE_DELETED', 'private_file', ?, 'success', ?, ?, ?)`,
+        params: [
+          crypto.randomUUID(),
+          params.actorUserId,
+          params.actorRole,
+          file.id,
+          `${file.originalFileName} özel depolamadan silindi.`,
+          params.request ? hashClientIp(params.request) : null,
+          Date.now(),
+        ],
+      },
+    ],
+    params.atomicOptions,
+  );
+}
+
+/**
+ * Fiziksel dosyası silinmiş veya başarısız yükleme/silme aşamasında yarım kalmış
+ * (`delete_pending`, `upload_failed`) kayıtları güvenli ve idempotent biçimde uzlaştırıp temizler.
+ */
+export async function reconcilePendingPrivateFiles(
+  db: AppDatabase,
+  storage: IPrivateStorage,
+  limit = 50,
+): Promise<{ reconciled: number; failed: number }> {
+  const pending = await db
+    .select()
+    .from(privateFiles)
+    .where(inArray(privateFiles.deleteStatus, ["delete_pending", "pending_delete", "upload_failed"]))
+    .limit(Math.min(Math.max(limit, 1), 100));
+
+  const adapter = getAdapterForDb(db);
+  let reconciled = 0;
+  let failed = 0;
+
+  for (const row of pending) {
+    try {
+      await storage.delete(row.r2Key);
+      await adapter.executeAtomic([
+        {
+          sql: `DELETE FROM private_files WHERE id = ? AND delete_status IN ('delete_pending', 'pending_delete', 'upload_failed')`,
+          params: [row.id],
+        },
+        buildAuditLogStep({
+          actorRole: "system",
+          action: "PRIVATE_FILE_RECONCILED",
+          targetType: "private_file",
+          targetId: row.id,
+          description: `${row.originalFileName} uzlaştırma (reconciliation) süreciyle temizlendi.`,
+        }),
+      ]);
+      reconciled += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+
+  return { reconciled, failed };
 }
 
 /** Admin-only read-only reconciliation inventory. It never deletes or activates files. */

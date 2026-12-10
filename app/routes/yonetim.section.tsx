@@ -23,6 +23,7 @@ import {
   listSubscriptionsForStaff,
   updateRevisionByStaff,
 } from "~/server/repositories/projectRepository";
+import { retryNotificationByAdmin } from "~/server/services/notificationService";
 import { assertSameOrigin } from "~/server/services/security";
 
 export async function loader({ request }: LoaderFunctionArgs) {
@@ -84,6 +85,15 @@ export async function action({ request }: ActionFunctionArgs) {
       return { ok: "Revizyon durumu güncellendi." };
     } catch (err) {
       return { error: err instanceof Error ? err.message : "Revizyon güncellenemedi." };
+    }
+  }
+
+  if (intent === "retry-notification") {
+    try {
+      await retryNotificationByAdmin(db, String(formData.get("notificationId") || ""));
+      return { ok: "Bildirim yeniden gönderim kuyruğuna alındı." };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : "Bildirim yeniden kuyruğa alınamadı." };
     }
   }
 
@@ -265,6 +275,8 @@ export default function YonetimSectionPage() {
           <h2 className="text-xl font-bold">{title}</h2>
           <Badge variant="neutral">{data.notifications.length} Kayıt</Badge>
         </div>
+        {actionData?.ok && <Alert variant="success" title="Başarılı">{actionData.ok}</Alert>}
+        {actionData?.error && <Alert variant="danger" title="Hata">{actionData.error}</Alert>}
         <Card>
           <CardBody>
             <Table
@@ -275,8 +287,25 @@ export default function YonetimSectionPage() {
                 { key: "ch", header: "Kanal", render: (r) => r.notification.channel },
                 { key: "tpl", header: "Şablon", render: (r) => <span className="font-mono text-xs">{r.notification.templateKey}</span> },
                 { key: "u", header: "Kullanıcı", render: (r) => r.userEmail ?? "-" },
+                { key: "att", header: "Deneme", render: (r) => `${r.notification.attemptCount}x${r.notification.errorCode ? ` (${r.notification.errorCode})` : ""}` },
                 { key: "st", header: "Durum", render: (r) => <Badge variant={r.notification.status === "sent" ? "success" : "warning"}>{r.notification.status}</Badge> },
                 { key: "dt", header: "Tarih", render: (r) => formatDateTimeIstanbul(new Date(r.notification.createdAt).toISOString()) },
+                {
+                  key: "act",
+                  header: "İşlem",
+                  render: (r) =>
+                    r.notification.status !== "sent" ? (
+                      <Form method="post">
+                        <input type="hidden" name="intent" value="retry-notification" />
+                        <input type="hidden" name="notificationId" value={r.notification.id} />
+                        <Button type="submit" size="sm" variant="secondary" loading={isSubmitting}>
+                          Yeniden Dene
+                        </Button>
+                      </Form>
+                    ) : (
+                      <span className="text-xs text-[var(--color-text-muted)]">Tamamlandı</span>
+                    ),
+                },
               ]}
             />
           </CardBody>

@@ -186,8 +186,16 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function YonetimDestekDakikalariPage() {
-  const { sessions, entitlementRows, usageRows, tickets, verifiedCustomers, canManageMinutes, settings } =
-    useLoaderData<typeof loader>();
+  const {
+    sessions,
+    openSessions,
+    entitlementRows,
+    usageRows,
+    tickets,
+    verifiedCustomers,
+    canManageMinutes,
+    settings,
+  } = useLoaderData<typeof loader>();
   const actionData = useActionData<{ ok?: string; error?: string }>();
   const navigation = useNavigation();
   const isSubmitting = navigation.state === "submitting";
@@ -214,6 +222,16 @@ export default function YonetimDestekDakikalariPage() {
       {actionData?.error && (
         <Alert variant="danger" title="İşlem Başarısız">
           {actionData.error}
+        </Alert>
+      )}
+
+      {openSessions.length > 0 && (
+        <Alert variant="warning" title={`Açık Kalan Teknik Destek Oturumları (${openSessions.length})`}>
+          {openSessions
+            .map((s) => `${s.ticketCode} (${s.customerCode} · ${s.session.status === "paused" ? "Duraklatılmış" : "Aktif"})`)
+            .join(" | ")}{" "}
+          — Tarayıcı kapansa dahi sunucu zaman damgası korunur; tamamlamak için aşağıdaki tablodan
+          &ldquo;Bitir &amp; Süreyi Kaydet&rdquo; işlemini kullanabilirsiniz.
         </Alert>
       )}
 

@@ -327,6 +327,7 @@ describe("POK Aşama 8 — Kapsamlı Kalite, Güvenlik, Yedekleme, Brief/Revizyo
     const withoutOrder = await createProjectRecord(db, {
       customerId: cust1!.customers.id,
       title: "Snapshot olmayan proje",
+      status: "reviewing",
       actorUserId: admin.userId,
       actorRole: "admin",
     });

@@ -1,12 +1,12 @@
-import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { ORDER_STATUS_EXPLANATIONS, ORDER_STATUS_LABELS } from "~/lib/domainLabels";
-import type { AppDatabase, IDatabaseAdapter } from "~/server/db/ports";
+import { getAdapterForDb } from "~/server/db/client";
+import type { AppDatabase, AtomicExecutionOptions, AtomicSqlStep, IDatabaseAdapter } from "~/server/db/ports";
 import {
+  customers,
   orderItems,
   orders,
   payments,
-  projects,
   refunds,
   serviceCategories,
   serviceFeatures,
@@ -14,12 +14,11 @@ import {
   serviceProductSnapshots,
   shopierOrders,
   shopierWebhookEvents,
-  supportEntitlements,
   type AppRoleCode,
   type PokOrderStatus,
 } from "~/server/db/schema";
-import { getAdapterForDb } from "~/server/db/client";
-import { hashClientIp, recordAuditLog, sha256Hex } from "~/server/services/security";
+import { buildOutboxNotificationStep } from "~/server/services/notificationService";
+import { buildAuditLogStep, recordAuditLog, sha256Hex } from "~/server/services/security";
 import {
   extractPokOrderCodeFromNote,
   getShopierApiClient,
@@ -59,7 +58,9 @@ async function getIdempotentOrderResult(
   if (existing.customerId !== customerId || existing.productId !== productId) {
     throw new Error("Bu sipariş isteği anahtarı farklı bir hesap veya paket için kullanılmış.");
   }
-  if (!existing.checkoutUrl) throw new Error("Mevcut siparişin ödeme bağlantısı eksik; yönetici incelemesi gerekiyor.");
+  if (!existing.checkoutUrl) {
+    throw new Error("Mevcut siparişin ödeme bağlantısı eksik; yönetici incelemesi gerekiyor.");
+  }
   return {
     orderId: existing.orderId,
     orderCode: existing.orderCode,
@@ -88,8 +89,8 @@ export async function createPokOrderForCustomer(
   },
 ) {
   const requestKey = params.idempotencyKey?.trim() || null;
-  if (requestKey && (!/^[A-Za-z0-9._:-]{16,128}$/.test(requestKey))) {
-    throw new Error("Sipariş istek anahtarı geçersiz.");
+  if (requestKey && !/^[A-Za-z0-9._:-]{16,128}$/.test(requestKey)) {
+    throw new Error("Sipariş isteği anahtarı geçersiz.");
   }
   if (requestKey) {
     const existing = await getIdempotentOrderResult(db, requestKey, params.customerId, params.productId);
@@ -118,33 +119,98 @@ export async function createPokOrderForCustomer(
     );
   }
 
-  const orderId = randomUUID();
+  const features = await db
+    .select()
+    .from(serviceFeatures)
+    .where(eq(serviceFeatures.productId, product.id));
+
+  const orderId = crypto.randomUUID();
   const orderCode = await adapter.assignNextOrderCode();
-  const snapshotId = randomUUID();
-  const featureRows = await db.select().from(serviceFeatures).where(eq(serviceFeatures.productId, product.id));
-  const snapshotScope = JSON.stringify({
+  const snapshotId = crypto.randomUUID();
+  const nowMs = Date.now();
+  const scopeJson = JSON.stringify({
     revisionLimit: product.revisionLimit,
     pageLimit: product.pageLimit,
     supportMinutes: product.supportMinutes,
     extraMinutesAmount: product.extraMinutesAmount,
-    included: featureRows.filter((f) => f.featureType === "included").map((f) => f.text),
-    excluded: featureRows.filter((f) => f.featureType === "excluded").map((f) => f.text),
+    included: features.filter((f) => f.featureType === "included").map((f) => f.text),
+    excluded: features.filter((f) => f.featureType === "excluded").map((f) => f.text),
   });
 
-  const now = new Date();
   try {
-    await getAdapterForDb(db, adapter).executeAtomic([
-    { sql: `INSERT INTO service_product_snapshots (id, product_id, order_id, name, description, price_kurus, currency, vat_display_mode, scope_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, params: [snapshotId, product.id, orderId, product.name, product.description, product.priceKurus, product.currency, product.vatDisplayMode, snapshotScope, now.getTime()] },
-    { sql: `INSERT INTO orders (id, order_code, customer_id, customer_code, customer_email_snapshot, status, fulfillment_status, match_status, total_amount_kurus, currency, request_idempotency_key, shopier_checkout_url_used, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending_payment', 'awaiting_payment', 'unmatched', ?, ?, ?, ?, ?, ?)`, params: [orderId, orderCode, params.customerId, params.customerCode, params.customerEmail.trim().toLowerCase(), product.priceKurus, product.currency, requestKey, checkoutUrl, now.getTime(), now.getTime()] },
-    { sql: `INSERT INTO order_items (id, order_id, service_product_id, product_snapshot_id, quantity, unit_price_kurus, total_kurus, created_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?)`, params: [randomUUID(), orderId, product.id, snapshotId, product.priceKurus, product.priceKurus, now.getTime()] },
-    { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, details_json, ip_hash, created_at) VALUES (?, NULL, 'customer', 'ORDER_CREATED', 'order', ?, 'success', ?, ?, ?, ?)`, params: [randomUUID(), orderId, `${orderCode} oluşturuldu (${product.name}, ${product.priceKurus} kuruş).`, JSON.stringify({ orderCode, customerCode: params.customerCode, productId: product.id, amountKurus: product.priceKurus }), params.request ? hashClientIp(params.request) : null, now.getTime()] },
+    await adapter.executeAtomic([
+      {
+        sql: `INSERT INTO service_product_snapshots
+              (id, product_id, order_id, name, description, price_kurus, currency, vat_display_mode, scope_json, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        params: [
+          snapshotId,
+          product.id,
+          orderId,
+          product.name,
+          product.description,
+          product.priceKurus,
+          product.currency,
+          product.vatDisplayMode,
+          scopeJson,
+          nowMs,
+        ],
+      },
+      {
+        sql: `INSERT INTO orders
+              (id, order_code, customer_id, customer_code, customer_email_snapshot, status, fulfillment_status, match_status, total_amount_kurus, currency, request_idempotency_key, shopier_checkout_url_used, created_at, updated_at)
+              VALUES (?, ?, ?, ?, ?, 'pending_payment', 'awaiting_payment', 'unmatched', ?, ?, ?, ?, ?, ?)`,
+        params: [
+          orderId,
+          orderCode,
+          params.customerId,
+          params.customerCode,
+          params.customerEmail.trim().toLowerCase(),
+          product.priceKurus,
+          product.currency,
+          requestKey,
+          checkoutUrl,
+          nowMs,
+          nowMs,
+        ],
+      },
+      {
+        sql: `INSERT INTO order_items
+              (id, order_id, service_product_id, product_snapshot_id, quantity, unit_price_kurus, total_kurus, created_at)
+              VALUES (?, ?, ?, ?, 1, ?, ?, ?)`,
+        params: [
+          crypto.randomUUID(),
+          orderId,
+          product.id,
+          snapshotId,
+          product.priceKurus,
+          product.priceKurus,
+          nowMs,
+        ],
+      },
+      buildAuditLogStep({
+        actorUserId: null,
+        actorRole: "customer",
+        action: "ORDER_CREATED",
+        targetType: "order",
+        targetId: orderId,
+        description: `${orderCode} oluşturuldu (${product.name}, ${product.priceKurus} kuruş).`,
+        details: {
+          orderCode,
+          customerCode: params.customerCode,
+          productId: product.id,
+          amountKurus: product.priceKurus,
+        },
+        request: params.request,
+        nowMs,
+      }),
     ]);
-  } catch (error) {
+  } catch (err) {
     if (requestKey) {
-      const raced = await getIdempotentOrderResult(db, requestKey, params.customerId, params.productId);
-      if (raced) return raced;
+      const winner = await getIdempotentOrderResult(db, requestKey, params.customerId, params.productId);
+      if (winner) return winner;
     }
-    throw error;
+    throw err;
   }
 
   return {
@@ -358,27 +424,23 @@ export async function getCustomerOrderDetail(
 
 /**
  * Yalnızca ödemesi sunucu tarafından doğrulanmış (`status === "paid"`) siparişler için
- * idempotent olarak hizmet haklarını (aylık/ek destek dakikası veya web tasarım projesi) tanımlar.
- * Otomatik tekrarlayan yenileme yapmaz.
+ * tekil ve atomik (`executeAtomic` + `uq_support_entitlements_pok_order` / `uq_projects_pok_order`)
+ * hizmet hakkı ve/veya proje kaydı oluşturur. Otomatik tekrarlayan yenileme yapmaz.
  */
-export async function grantEntitlementsForPaidOrder(
+async function buildEntitlementGrantSteps(
   db: AppDatabase,
-  params: { pokOrderId: string; shopierOrderBridgeId?: string | null; actorUserId?: string | null },
-) {
-  const [order] = await db
-    .select()
-    .from(orders)
-    .where(eq(orders.id, params.pokOrderId))
-    .limit(1);
+  params: {
+    pokOrder: typeof orders.$inferSelect;
+    shopierOrderBridgeId: string | null;
+    actorUserId?: string | null;
+    nowMs: number;
+  },
+): Promise<{ steps: AtomicSqlStep[]; grantedAny: boolean; corruptSnapshotError?: string }> {
+  const { pokOrder, nowMs } = params;
+  const items = await db.select().from(orderItems).where(eq(orderItems.orderId, pokOrder.id));
+  if (items.length === 0) return { steps: [], grantedAny: false };
 
-  if (!order || order.status !== "paid") {
-    return { granted: false, reason: "order_not_paid" as const };
-  }
-
-  const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
-  if (items.length === 0) return { granted: false, reason: "no_items" as const };
-
-  const now = new Date();
+  const steps: AtomicSqlStep[] = [];
   let grantedAny = false;
 
   for (const item of items) {
@@ -387,19 +449,39 @@ export async function grantEntitlementsForPaidOrder(
       .from(serviceProductSnapshots)
       .where(eq(serviceProductSnapshots.id, item.productSnapshotId))
       .limit(1);
-    if (!snap) continue;
+    if (!snap) {
+      return {
+        steps: [],
+        grantedAny: false,
+        corruptSnapshotError: `${pokOrder.orderCode}: sipariş ürün snapshot kaydı bulunamadı.`,
+      };
+    }
 
-    let scope: {
+    let parsedScope: unknown;
+    try {
+      parsedScope = JSON.parse(snap.scopeJson);
+    } catch {
+      return {
+        steps: [],
+        grantedAny: false,
+        corruptSnapshotError: `${pokOrder.orderCode}: ürün snapshot scopeJson verisi bozuk.`,
+      };
+    }
+
+    if (typeof parsedScope !== "object" || parsedScope === null || Array.isArray(parsedScope)) {
+      return {
+        steps: [],
+        grantedAny: false,
+        corruptSnapshotError: `${pokOrder.orderCode}: ürün snapshot kapsamı geçersiz biçimde.`,
+      };
+    }
+
+    const scope = parsedScope as {
       supportMinutes?: number | null;
       extraMinutesAmount?: number | null;
       revisionLimit?: number | null;
       pageLimit?: number | null;
     };
-    try {
-      scope = JSON.parse(snap.scopeJson);
-    } catch {
-      scope = {};
-    }
 
     const [product] = item.serviceProductId
       ? await db
@@ -425,68 +507,172 @@ export async function grantEntitlementsForPaidOrder(
           : 0;
 
     if (minutesToGrant > 0) {
-      const [existingEnt] = await db
-        .select()
-        .from(supportEntitlements)
-        .where(eq(supportEntitlements.pokOrderId, order.id))
-        .limit(1);
+      const isMonthly = (scope.supportMinutes ?? 0) > 0;
+      const periodEndMs = isMonthly ? nowMs + 30 * 24 * 60 * 60 * 1000 : null;
+      const subId = isMonthly && product ? crypto.randomUUID() : null;
+      const entitlementId = crypto.randomUUID();
+      const usageIdempotencyKey = `order-grant:${pokOrder.id}:${entitlementId}`;
 
-      if (!existingEnt) {
-        const isMonthly = (scope.supportMinutes ?? 0) > 0;
-        const periodEnd = isMonthly
-          ? new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
-          : null;
-
-        let subscriptionId: string | null = null;
-        if (isMonthly && product) {
-          subscriptionId = randomUUID();
-        }
-
-        const entitlementId = randomUUID();
-        await getAdapterForDb(db).executeAtomic([
-          ...(subscriptionId && product ? [{ sql: `INSERT INTO subscriptions (id, customer_id, product_id, last_order_id, period_start_utc, period_end_utc, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'active', ?)`, params: [subscriptionId, order.customerId, product.id, params.shopierOrderBridgeId ?? null, now.getTime(), periodEnd!.getTime(), now.getTime()] }] : []),
-          { sql: `INSERT INTO support_entitlements (id, customer_id, subscription_id, order_id, pok_order_id, total_minutes, used_minutes, valid_from_utc, valid_until_utc, status) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, 'active')`, params: [entitlementId, order.customerId, subscriptionId, params.shopierOrderBridgeId ?? null, order.id, minutesToGrant, now.getTime(), periodEnd?.getTime() ?? null] },
-          { sql: `INSERT INTO support_usage (id, entitlement_id, customer_id, session_id, idempotency_key, delta_minutes, reason_type, note, actor_user_id, created_at) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`, params: [randomUUID(), entitlementId, order.customerId, `order-grant:${order.id}`, minutesToGrant, isMonthly ? "monthly_package_activation" : "extra_package_activation", `${order.orderCode} ödemesi doğrulandı (+${minutesToGrant} dk).`, params.actorUserId ?? null, now.getTime()] },
-          { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, details_json, created_at) VALUES (?, ?, 'system', 'ORDER_SUPPORT_ENTITLEMENT_GRANTED', 'support_entitlement', ?, 'success', ?, ?, ?)`, params: [randomUUID(), params.actorUserId ?? null, entitlementId, `${order.orderCode} için ${minutesToGrant} dk destek hakkı tanımlandı.`, JSON.stringify({ pokOrderId: order.id, totalMinutes: minutesToGrant, isMonthly }), now.getTime()] },
-        ]);
-        grantedAny = true;
+      // Kısmı tekil indeks (`uq_support_entitlements_pok_order`) + idempotent alt sorgu:
+      // Aynı sipariş için ikinci kez aktif hak kaydı oluşmasını hem SQL hem indeks seviyesinde önler.
+      if (subId && product && periodEndMs !== null) {
+        steps.push({
+          sql: `INSERT INTO subscriptions
+                (id, customer_id, product_id, last_order_id, period_start_utc, period_end_utc, status, created_at)
+                SELECT ?, ?, ?, ?, ?, ?, 'active', ?
+                WHERE NOT EXISTS (SELECT 1 FROM support_entitlements WHERE pok_order_id = ?)`,
+          params: [
+            subId,
+            pokOrder.customerId,
+            product.id,
+            params.shopierOrderBridgeId,
+            nowMs,
+            periodEndMs,
+            nowMs,
+            pokOrder.id,
+          ],
+        });
       }
+
+      steps.push(
+        {
+          sql: `INSERT INTO support_entitlements
+                (id, customer_id, subscription_id, order_id, pok_order_id, total_minutes, used_minutes, valid_from_utc, valid_until_utc, granted_reason, granted_by_user_id, status)
+                SELECT ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'active'
+                WHERE NOT EXISTS (SELECT 1 FROM support_entitlements WHERE pok_order_id = ?)`,
+          params: [
+            entitlementId,
+            pokOrder.customerId,
+            subId,
+            params.shopierOrderBridgeId,
+            pokOrder.id,
+            minutesToGrant,
+            nowMs,
+            periodEndMs,
+            `${pokOrder.orderCode} doğrulandı`,
+            params.actorUserId ?? null,
+            pokOrder.id,
+          ],
+        },
+        {
+          sql: `INSERT INTO support_usage
+                (id, entitlement_id, customer_id, session_id, idempotency_key, delta_minutes, reason_type, note, actor_user_id, created_at)
+                SELECT ?, e.id, ?, NULL, ?, ?, ?, ?, ?, ?
+                FROM support_entitlements e
+                WHERE e.id = ?`,
+          params: [
+            crypto.randomUUID(),
+            pokOrder.customerId,
+            usageIdempotencyKey,
+            minutesToGrant,
+            isMonthly ? "monthly_package_activation" : "extra_package_activation",
+            `${pokOrder.orderCode} ödemesi doğrulandı (+${minutesToGrant} dk).`,
+            params.actorUserId ?? null,
+            nowMs,
+            entitlementId,
+          ],
+        },
+      );
+      grantedAny = true;
     }
 
     if (cat?.slug === "web_design") {
-      const [existingProj] = await db
-        .select()
-        .from(projects)
-        .where(eq(projects.pokOrderId, order.id))
-        .limit(1);
-
-      if (!existingProj) {
-        const projectId = randomUUID();
-        const projectCode = `PRJ-${now.getUTCFullYear()}-${randomUUID().slice(0, 6).toUpperCase()}`;
-        await getAdapterForDb(db).executeAtomic([
-          { sql: `INSERT INTO projects (id, project_code, customer_id, customer_code, order_id, pok_order_id, title, status, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'brief_pending', ?, ?, ?)`, params: [projectId, projectCode, order.customerId, order.customerCode, params.shopierOrderBridgeId ?? null, order.id, `${snap.name} (${order.orderCode})`, "Shopier ödemesi doğrulandıktan sonra otomatik başlatıldı.", now.getTime(), now.getTime()] },
-          { sql: `INSERT INTO project_status_history (id, project_id, from_status, to_status, changed_by_user_id, note, created_at) VALUES (?, ?, NULL, 'brief_pending', ?, ?, ?)`, params: [randomUUID(), projectId, params.actorUserId ?? null, `${order.orderCode} ödemesi doğrulandı; brief bekleniyor.`, now.getTime()] },
-          { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, created_at) VALUES (?, ?, 'system', 'ORDER_PROJECT_CREATED', 'project', ?, 'success', ?, ?)`, params: [randomUUID(), params.actorUserId ?? null, projectId, `${order.orderCode} için ödeme sonrası proje oluşturuldu.`, now.getTime()] },
-        ]);
-        grantedAny = true;
-      }
+      const projectId = crypto.randomUUID();
+      const projectCode = `PRJ-${new Date(nowMs).getUTCFullYear()}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+      steps.push(
+        {
+          sql: `INSERT INTO projects
+                (id, project_code, customer_id, customer_code, order_id, pok_order_id, title, status, notes, created_at, updated_at)
+                SELECT ?, ?, ?, ?, ?, ?, ?, 'brief_pending', 'Shopier ödemesi doğrulandıktan sonra otomatik başlatıldı.', ?, ?
+                WHERE NOT EXISTS (SELECT 1 FROM projects WHERE pok_order_id = ?)`,
+          params: [
+            projectId,
+            projectCode,
+            pokOrder.customerId,
+            pokOrder.customerCode,
+            params.shopierOrderBridgeId,
+            pokOrder.id,
+            `${snap.name} (${pokOrder.orderCode})`,
+            nowMs,
+            nowMs,
+            pokOrder.id,
+          ],
+        },
+        {
+          sql: `INSERT INTO project_status_history
+                (id, project_id, from_status, to_status, changed_by_user_id, note, created_at)
+                SELECT ?, p.id, NULL, 'brief_pending', ?, ?, ?
+                FROM projects p
+                WHERE p.id = ?`,
+          params: [
+            crypto.randomUUID(),
+            params.actorUserId ?? null,
+            `${pokOrder.orderCode} ödemesi doğrulandı; brief bekleniyor.`,
+            nowMs,
+            projectId,
+          ],
+        },
+      );
+      grantedAny = true;
     }
   }
 
-  return { granted: grantedAny, reason: "ok" as const };
+  return { steps, grantedAny };
 }
 
-async function ensureShopierOrderBridgeAndPayment(
+export async function grantEntitlementsForPaidOrder(
+  db: AppDatabase,
+  params: { pokOrderId: string; shopierOrderBridgeId?: string | null; actorUserId?: string | null },
+) {
+  const [order] = await db
+    .select()
+    .from(orders)
+    .where(eq(orders.id, params.pokOrderId))
+    .limit(1);
+
+  if (!order || order.status !== "paid") {
+    return { granted: false, reason: "order_not_paid" as const };
+  }
+
+  const nowMs = Date.now();
+  const built = await buildEntitlementGrantSteps(db, {
+    pokOrder: order,
+    shopierOrderBridgeId: params.shopierOrderBridgeId ?? null,
+    actorUserId: params.actorUserId,
+    nowMs,
+  });
+
+  if (built.corruptSnapshotError) {
+    await recordAuditLog(db, {
+      actorUserId: params.actorUserId ?? null,
+      actorRole: params.actorUserId ? "admin" : "system",
+      action: "ORDER_CORRUPT_SNAPSHOT_REVIEW_REQUIRED",
+      targetType: "order",
+      targetId: order.id,
+      outcome: "failed",
+      description: built.corruptSnapshotError,
+    });
+    throw new Error(built.corruptSnapshotError);
+  }
+
+  if (built.steps.length > 0) {
+    const adapter = getAdapterForDb(db);
+    await adapter.executeAtomic(built.steps);
+  }
+
+  return { granted: built.grantedAny, reason: "ok" as const };
+}
+
+async function buildShopierBridgeAndPaymentSteps(
   db: AppDatabase,
   params: {
     pokOrder: typeof orders.$inferSelect;
     shopierOrder: ShopierOrderRecord;
     verificationMethod: "webhook_hmac_and_api" | "admin_manual" | "api_recheck";
-    actorUserId?: string | null;
+    nowMs: number;
   },
-) {
-  const { pokOrder, shopierOrder } = params;
-  const now = new Date();
+): Promise<{ bridgeId: string; steps: AtomicSqlStep[] }> {
+  const { pokOrder, shopierOrder, nowMs } = params;
   const buyerEmail =
     shopierOrder.shippingInfo?.email?.trim().toLowerCase() ??
     shopierOrder.billingInfo?.email?.trim().toLowerCase() ??
@@ -505,17 +691,58 @@ async function ensureShopierOrderBridgeAndPayment(
     .where(eq(shopierOrders.shopierOrderId, shopierOrder.id))
     .limit(1);
 
+  const bridgeId = existingBridge?.id ?? crypto.randomUUID();
+  const steps: AtomicSqlStep[] = [];
+
+  if (!existingBridge) {
+    steps.push({
+      sql: `INSERT OR IGNORE INTO shopier_orders
+            (id, order_code, customer_id, pok_order_id, product_snapshot_id, shopier_order_id, buyer_email, buyer_note, amount_kurus, currency, payment_status, fulfillment_status, created_at, paid_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?)`,
+      params: [
+        bridgeId,
+        pokOrder.orderCode,
+        pokOrder.customerId,
+        pokOrder.id,
+        item.productSnapshotId,
+        shopierOrder.id,
+        buyerEmail,
+        shopierOrder.note?.slice(0, 250) ?? null,
+        pokOrder.totalAmountKurus,
+        pokOrder.currency,
+        shopierOrder.status ?? "unfulfilled",
+        nowMs,
+        nowMs,
+      ],
+    });
+  }
+
   const idempotencyKey = `shopier-order:${shopierOrder.id}`;
-  const candidateBridgeId = existingBridge?.id ?? randomUUID();
-  await getAdapterForDb(db).executeAtomic([
-    { sql: `INSERT OR IGNORE INTO shopier_orders (id, order_code, customer_id, pok_order_id, product_snapshot_id, shopier_order_id, buyer_email, buyer_note, amount_kurus, currency, payment_status, fulfillment_status, created_at, paid_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?)`, params: [candidateBridgeId, pokOrder.orderCode, pokOrder.customerId, pokOrder.id, item.productSnapshotId, shopierOrder.id, buyerEmail, shopierOrder.note?.slice(0, 250) ?? null, pokOrder.totalAmountKurus, pokOrder.currency, shopierOrder.status ?? "unfulfilled", now.getTime(), now.getTime()] },
-    { sql: `INSERT OR IGNORE INTO payments (id, order_id, pok_order_id, provider, provider_payment_id, shopier_order_id, idempotency_key, amount_kurus, currency, verification_method, status, details_json, verified_at, created_at) SELECT ?, id, ?, 'shopier', ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ? FROM shopier_orders WHERE shopier_order_id = ?`, params: [randomUUID(), pokOrder.id, shopierOrder.id, shopierOrder.id, idempotencyKey, pokOrder.totalAmountKurus, pokOrder.currency, params.verificationMethod, JSON.stringify({ shopierOrderId: shopierOrder.id, shopierFulfillmentStatus: shopierOrder.status, paymentMethod: shopierOrder.paymentMethod ?? null }), now.getTime(), now.getTime(), shopierOrder.id] },
-    { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, details_json, created_at) SELECT ?, ?, 'system', 'SHOPIER_PAYMENT_VERIFIED', 'order', ?, 'success', ?, ?, ? WHERE changes() = 1`, params: [randomUUID(), params.actorUserId ?? null, pokOrder.id, `${pokOrder.orderCode} Shopier API ile doğrulandı ve ödeme kaydı işlendi.`, JSON.stringify({ shopierOrderId: shopierOrder.id, verificationMethod: params.verificationMethod }), now.getTime()] },
-  ]);
-  const [bridge] = await db.select().from(shopierOrders).where(eq(shopierOrders.shopierOrderId, shopierOrder.id)).limit(1);
-  if (!bridge) throw new Error("Shopier sipariş köprüsü işlem sonrası bulunamadı.");
-  if (bridge.pokOrderId !== pokOrder.id) throw new Error("Shopier sipariş kimliği başka bir POK siparişiyle eşleşiyor.");
-  return { bridgeId: bridge.id };
+  steps.push({
+    sql: `INSERT OR IGNORE INTO payments
+          (id, order_id, pok_order_id, provider, provider_payment_id, shopier_order_id, idempotency_key, amount_kurus, currency, verification_method, status, details_json, verified_at, created_at)
+          VALUES (?, ?, ?, 'shopier', ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?)`,
+    params: [
+      crypto.randomUUID(),
+      bridgeId,
+      pokOrder.id,
+      shopierOrder.id,
+      shopierOrder.id,
+      idempotencyKey,
+      pokOrder.totalAmountKurus,
+      pokOrder.currency,
+      params.verificationMethod,
+      JSON.stringify({
+        shopierOrderId: shopierOrder.id,
+        shopierFulfillmentStatus: shopierOrder.status,
+        paymentMethod: shopierOrder.paymentMethod ?? null,
+      }),
+      nowMs,
+      nowMs,
+    ],
+  });
+
+  return { bridgeId, steps };
 }
 
 export interface WebhookProcessResult {
@@ -526,8 +753,7 @@ export interface WebhookProcessResult {
     | "duplicate"
     | "review_required"
     | "rejected"
-    | "ignored"
-    | "failed";
+    | "ignored";
   message: string;
   pokOrderId?: string | null;
 }
@@ -655,10 +881,12 @@ export async function processShopierWebhook(
     .where(eq(shopierWebhookEvents.deliveryKey, deliveryKey))
     .limit(1);
 
-  if (duplicate && duplicate.processingStatus !== "failed") {
-    await db.update(shopierWebhookEvents)
+  if (duplicate) {
+    await db
+      .update(shopierWebhookEvents)
       .set({ retryCount: duplicate.retryCount + 1 })
       .where(eq(shopierWebhookEvents.id, duplicate.id));
+
     return {
       httpStatus: 200,
       ok: true,
@@ -668,7 +896,7 @@ export async function processShopierWebhook(
     };
   }
 
-  const webhookEventId = duplicate?.id ?? randomUUID();
+  const webhookEventId = crypto.randomUUID();
   const now = new Date();
   const sanitizedSummary = JSON.stringify({
     eventType,
@@ -680,11 +908,7 @@ export async function processShopierWebhook(
     notePreview: typeof data.note === "string" ? data.note.slice(0, 120) : null,
   });
 
-  if (duplicate) {
-    await db.update(shopierWebhookEvents).set({
-      processingStatus: "received", errorReason: null, retryCount: duplicate.retryCount + 1, processedAt: null,
-    }).where(eq(shopierWebhookEvents.id, webhookEventId));
-  } else {
+  try {
     await db.insert(shopierWebhookEvents).values({
       id: webhookEventId,
       deliveryKey,
@@ -697,32 +921,54 @@ export async function processShopierWebhook(
       sanitizedSummaryJson: sanitizedSummary,
       receivedAt: now,
     });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (msg.includes("UNIQUE") || msg.includes("delivery_key")) {
+      return {
+        httpStatus: 200,
+        ok: true,
+        processingStatus: "duplicate",
+        message: "Eşzamanlı tekrarlanan webhook olayı idempotent olarak atlandı.",
+      };
+    }
+    throw err;
   }
 
   const apiClient = params.apiClient ?? getShopierApiClient();
 
-  try {
-    if (isRefundEvent) {
-      return await handleRefundWebhookEvent(db, {
-        webhookEventId, eventType, shopierOrderId, shopierRefundId,
-        rawRefundData: data, apiClient, request: params.request,
-      });
-    }
-    if (eventType === "order.created" || eventType === "order.fulfilled" || eventType === "order.addressUpdated") {
-      return await handleOrderWebhookEvent(db, {
-        webhookEventId, eventType, shopierOrderId: shopierOrderId!, apiClient, request: params.request,
-      });
-    }
-    await db.update(shopierWebhookEvents).set({ processingStatus: "ignored", processedAt: new Date() })
-      .where(eq(shopierWebhookEvents.id, webhookEventId));
-    return { httpStatus: 200, ok: true, processingStatus: "ignored", message: `Desteklenen ancak sipariş akışı gerektirmeyen olay: ${eventType}` };
-  } catch {
-    // Preserve the event for an idempotent retry. Never log the raw body or provider secrets.
-    await db.update(shopierWebhookEvents).set({
-      processingStatus: "failed", errorReason: "Webhook işlenirken geçici bir işlem hatası oluştu.", processedAt: new Date(),
-    }).where(eq(shopierWebhookEvents.id, webhookEventId));
-    return { httpStatus: 503, ok: false, processingStatus: "failed", message: "Webhook geçici olarak işlenemedi; güvenli tekrar denenebilir." };
+  if (isRefundEvent) {
+    return handleRefundWebhookEvent(db, {
+      webhookEventId,
+      eventType,
+      shopierOrderId,
+      shopierRefundId,
+      rawRefundData: data,
+      apiClient,
+      request: params.request,
+    });
   }
+
+  if (eventType === "order.created" || eventType === "order.fulfilled" || eventType === "order.addressUpdated") {
+    return handleOrderWebhookEvent(db, {
+      webhookEventId,
+      eventType,
+      shopierOrderId: shopierOrderId!,
+      apiClient,
+      request: params.request,
+    });
+  }
+
+  await db
+    .update(shopierWebhookEvents)
+    .set({ processingStatus: "ignored", processedAt: new Date() })
+    .where(eq(shopierWebhookEvents.id, webhookEventId));
+
+  return {
+    httpStatus: 200,
+    ok: true,
+    processingStatus: "ignored",
+    message: `Desteklenen ancak sipariş akışı gerektirmeyen olay: ${eventType}`,
+  };
 }
 
 async function handleOrderWebhookEvent(
@@ -813,20 +1059,29 @@ async function handleOrderWebhookEvent(
     .limit(1);
 
   if (alreadyLinkedOrder) {
-    await ensureShopierOrderBridgeAndPayment(db, {
+    const nowMs = Date.now();
+    const { bridgeId, steps: bridgeSteps } = await buildShopierBridgeAndPaymentSteps(db, {
       pokOrder: alreadyLinkedOrder,
       shopierOrder: verifiedOrder,
       verificationMethod: "webhook_hmac_and_api",
+      nowMs,
     });
-    await grantEntitlementsForPaidOrder(db, { pokOrderId: alreadyLinkedOrder.id });
-    await db
-      .update(shopierWebhookEvents)
-      .set({
-        pokOrderId: alreadyLinkedOrder.id,
-        processingStatus: "processed",
-        processedAt: new Date(),
-      })
-      .where(eq(shopierWebhookEvents.id, webhookEventId));
+    const entitlementBuild = await buildEntitlementGrantSteps(db, {
+      pokOrder: alreadyLinkedOrder,
+      shopierOrderBridgeId: bridgeId,
+      nowMs,
+    });
+    const adapter = getAdapterForDb(db);
+    await adapter.executeAtomic([
+      ...bridgeSteps,
+      ...entitlementBuild.steps,
+      {
+        sql: `UPDATE shopier_webhook_events
+              SET pok_order_id = ?, processing_status = 'processed', processed_at = ?
+              WHERE id = ?`,
+        params: [alreadyLinkedOrder.id, nowMs, webhookEventId],
+      },
+    ]);
 
     return {
       httpStatus: 200,
@@ -1017,68 +1272,116 @@ async function handleOrderWebhookEvent(
     };
   }
 
-  // A Shopier order ID is globally unique. Never let a second POK order reuse an
-  // existing bridge (even if its note points at a different, otherwise valid order).
-  const [existingBridge] = await db
-    .select()
-    .from(shopierOrders)
-    .where(eq(shopierOrders.shopierOrderId, verifiedOrder.id))
-    .limit(1);
-  if (existingBridge && existingBridge.pokOrderId !== pokOrder.id) {
-    const reason = "Bu Shopier siparişi başka bir POK siparişine bağlı; otomatik ödeme eşleştirmesi durduruldu.";
-    await getAdapterForDb(db).executeAtomic([
-      { sql: `UPDATE orders SET status = 'review_required', match_status = 'review_required', review_reason = ?, updated_at = ? WHERE id = ?`, params: [reason, Date.now(), pokOrder.id], minChanges: 1 },
-      { sql: `UPDATE shopier_webhook_events SET pok_order_id = ?, processing_status = 'review_required', error_reason = ?, sanitized_summary_json = ?, processed_at = ? WHERE id = ?`, params: [pokOrder.id, reason, sanitizedSnapshot, Date.now(), webhookEventId], minChanges: 1 },
-      { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, details_json, ip_hash, created_at) VALUES (?, NULL, 'system', 'SHOPIER_ORDER_ALREADY_LINKED_REVIEW_REQUIRED', 'order', ?, 'failed', ?, ?, ?, ?)`, params: [randomUUID(), pokOrder.id, reason, JSON.stringify({ shopierOrderId: verifiedOrder.id, existingPokOrderId: existingBridge.pokOrderId }), hashClientIp(params.request), Date.now()] },
-    ]);
-    return { httpStatus: 200, ok: true, processingStatus: "review_required", message: reason, pokOrderId: pokOrder.id };
-  }
-
-  // Tüm güvenlik ve eşleştirme kontrolleri geçti -> Paid + Payment + Hak aktivasyonu
-  const now = new Date();
-  await db
-    .update(orders)
-    .set({
-      status: "paid",
-      fulfillmentStatus: verifiedOrder.status === "fulfilled" ? "fulfilled" : "in_progress",
-      matchStatus: "auto_matched",
-      shopierOrderId: verifiedOrder.id,
-      paidAt: pokOrder.paidAt ?? now,
-      reviewReason: null,
-      updatedAt: now,
-    })
-    .where(eq(orders.id, pokOrder.id));
-
-  const { bridgeId } = await ensureShopierOrderBridgeAndPayment(db, {
+  // Tüm güvenlik ve eşleştirme kontrolleri geçti -> Tek atomik birim içinde Paid + Payment + Hak aktivasyonu + Bildirim + Audit
+  const nowMs = Date.now();
+  const { bridgeId, steps: bridgeSteps } = await buildShopierBridgeAndPaymentSteps(db, {
     pokOrder,
     shopierOrder: verifiedOrder,
     verificationMethod: "webhook_hmac_and_api",
+    nowMs,
   });
 
-  await grantEntitlementsForPaidOrder(db, {
-    pokOrderId: pokOrder.id,
+  const entitlementBuild = await buildEntitlementGrantSteps(db, {
+    pokOrder,
     shopierOrderBridgeId: bridgeId,
+    nowMs,
   });
 
-  await db
-    .update(shopierWebhookEvents)
-    .set({
+  if (entitlementBuild.corruptSnapshotError) {
+    const adapter = getAdapterForDb(db);
+    await adapter.executeAtomic([
+      {
+        sql: `UPDATE orders
+              SET status = 'review_required', match_status = 'review_required', review_reason = ?, updated_at = ?
+              WHERE id = ?`,
+        params: [entitlementBuild.corruptSnapshotError, nowMs, pokOrder.id],
+      },
+      {
+        sql: `UPDATE shopier_webhook_events
+              SET pok_order_id = ?, processing_status = 'review_required', error_reason = ?, sanitized_summary_json = ?, processed_at = ?
+              WHERE id = ?`,
+        params: [pokOrder.id, entitlementBuild.corruptSnapshotError, sanitizedSnapshot, nowMs, webhookEventId],
+      },
+      buildAuditLogStep({
+        actorRole: "system",
+        action: "ORDER_CORRUPT_SNAPSHOT_REVIEW_REQUIRED",
+        targetType: "order",
+        targetId: pokOrder.id,
+        outcome: "failed",
+        description: entitlementBuild.corruptSnapshotError,
+        request: params.request,
+        nowMs,
+      }),
+    ]);
+
+    return {
+      httpStatus: 200,
+      ok: true,
+      processingStatus: "review_required",
+      message: entitlementBuild.corruptSnapshotError,
       pokOrderId: pokOrder.id,
-      processingStatus: "processed",
-      sanitizedSummaryJson: sanitizedSnapshot,
-      processedAt: now,
-    })
-    .where(eq(shopierWebhookEvents.id, webhookEventId));
+    };
+  }
 
-  await recordAuditLog(db, {
-    actorRole: "system",
-    action: "SHOPIER_PAYMENT_VERIFIED_AUTO",
-    targetType: "order",
-    targetId: pokOrder.id,
-    description: `${pokOrder.orderCode} <-> Shopier #${verifiedOrder.id} otomatik doğrulandı ve ödendi işaretlendi.`,
-    details: { shopierOrderId: verifiedOrder.id, amountKurus: pokOrder.totalAmountKurus },
-    request: params.request,
-  });
+  const [cust] = await db
+    .select({ userId: customers.userId })
+    .from(customers)
+    .where(eq(customers.id, pokOrder.customerId))
+    .limit(1);
+
+  const adapter = getAdapterForDb(db);
+  await adapter.executeAtomic([
+    {
+      sql: `UPDATE orders
+            SET status = 'paid',
+                fulfillment_status = ?,
+                match_status = 'auto_matched',
+                shopier_order_id = ?,
+                paid_at = ?,
+                review_reason = NULL,
+                updated_at = ?
+            WHERE id = ? AND status NOT IN ('cancelled', 'refunded')`,
+      params: [
+        verifiedOrder.status === "fulfilled" ? "fulfilled" : "in_progress",
+        verifiedOrder.id,
+        pokOrder.paidAt?.getTime() ?? nowMs,
+        nowMs,
+        pokOrder.id,
+      ],
+      minChanges: 1,
+      conflictMessage: "Sipariş durumu eşzamanlı değiştiği için ödeme onayı geri alındı.",
+    },
+    ...bridgeSteps,
+    ...entitlementBuild.steps,
+    {
+      sql: `UPDATE shopier_webhook_events
+            SET pok_order_id = ?, processing_status = 'processed', sanitized_summary_json = ?, processed_at = ?
+            WHERE id = ?`,
+      params: [pokOrder.id, sanitizedSnapshot, nowMs, webhookEventId],
+    },
+    buildOutboxNotificationStep({
+      userId: cust?.userId ?? null,
+      channel: "internal_panel",
+      templateKey: "order_paid",
+      eventKey: `order:paid:${pokOrder.id}`,
+      payload: {
+        pokOrderId: pokOrder.id,
+        orderCode: pokOrder.orderCode,
+        amountKurus: pokOrder.totalAmountKurus,
+      },
+      nowMs,
+    }),
+    buildAuditLogStep({
+      actorRole: "system",
+      action: "SHOPIER_PAYMENT_VERIFIED_AUTO",
+      targetType: "order",
+      targetId: pokOrder.id,
+      description: `${pokOrder.orderCode} <-> Shopier #${verifiedOrder.id} otomatik doğrulandı ve ödendi işaretlendi.`,
+      details: { shopierOrderId: verifiedOrder.id, amountKurus: pokOrder.totalAmountKurus },
+      request: params.request,
+      nowMs,
+    }),
+  ]);
 
   return {
     httpStatus: 200,
@@ -1103,26 +1406,16 @@ async function handleRefundWebhookEvent(
 ): Promise<WebhookProcessResult> {
   const { webhookEventId, shopierRefundId, apiClient } = params;
 
-  if (!shopierRefundId || !apiClient.isConfigured()) {
-    const reason = "Shopier iade API doğrulaması yapılamadı; iade yönetici incelemesine alındı.";
-    await db.update(shopierWebhookEvents)
-      .set({ processingStatus: "review_required", errorReason: reason, processedAt: new Date() })
-      .where(eq(shopierWebhookEvents.id, webhookEventId));
-    return { httpStatus: 200, ok: true, processingStatus: "review_required", message: reason };
-  }
-  const verifiedRefund = await apiClient.fetchRefundById(shopierRefundId);
-  if (!verifiedRefund) {
-    const reason = "Shopier API iade kaydını doğrulayamadı; iade yönetici incelemesine alındı.";
-    await db.update(shopierWebhookEvents)
-      .set({ processingStatus: "review_required", errorReason: reason, processedAt: new Date() })
-      .where(eq(shopierWebhookEvents.id, webhookEventId));
-    return { httpStatus: 200, ok: true, processingStatus: "review_required", message: reason };
-  }
+  const verifiedRefund =
+    shopierRefundId && apiClient.isConfigured()
+      ? await apiClient.fetchRefundById(shopierRefundId)
+      : null;
 
-  const refundOrderId = verifiedRefund.orderId;
-  const refundStatus = verifiedRefund.status;
-  const refundCurrency = verifiedRefund.currency;
-  const refundTotalKurus = parseDecimalMoneyToKurus(verifiedRefund.total) ?? 0;
+  const refundOrderId = verifiedRefund?.orderId ?? params.shopierOrderId;
+  const refundStatus = verifiedRefund?.status ?? String(params.rawRefundData.status || "");
+  const refundCurrency = verifiedRefund?.currency ?? String(params.rawRefundData.currency || "TRY");
+  const refundTotalKurus =
+    parseDecimalMoneyToKurus(verifiedRefund?.total ?? (params.rawRefundData.total as string)) ?? 0;
 
   if (!refundOrderId || !shopierRefundId) {
     await db
@@ -1192,19 +1485,121 @@ async function handleRefundWebhookEvent(
     };
   }
 
-  const nextOrderStatus: PokOrderStatus = pokRefundStatus === "requested"
-    ? "refund_pending"
-    : pokRefundStatus === "completed"
-      ? (refundTotalKurus >= pokOrder.totalAmountKurus ? "refunded" : "partially_refunded")
-      : pokOrder.status;
-  await getAdapterForDb(db).executeAtomic([
-    existingRefund
-      ? { sql: `UPDATE refunds SET amount_kurus = ?, currency = ?, reason = ?, shopier_status = ?, status = ?, completed_at = CASE WHEN ? = 'completed' THEN COALESCE(completed_at, ?) ELSE NULL END WHERE id = ?`, params: [refundTotalKurus, refundCurrency, verifiedRefund.note ?? existingRefund.reason, refundStatus, pokRefundStatus, pokRefundStatus, now.getTime(), existingRefund.id], minChanges: 1 }
-      : { sql: `INSERT INTO refunds (id, payment_id, order_id, pok_order_id, shopier_refund_id, shopier_order_id, amount_kurus, currency, reason, shopier_status, status, created_at, completed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, params: [randomUUID(), paymentRow.id, paymentRow.orderId, pokOrder.id, shopierRefundId, refundOrderId, refundTotalKurus, refundCurrency, verifiedRefund.note ?? "Shopier iade bildirimi", refundStatus, pokRefundStatus, now.getTime(), pokRefundStatus === "completed" ? now.getTime() : null] },
-    { sql: `UPDATE orders SET status = CASE WHEN ? = 'requested' THEN 'refund_pending' WHEN ? = 'completed' THEN CASE WHEN (SELECT COALESCE(SUM(amount_kurus), 0) FROM refunds WHERE pok_order_id = ? AND status = 'completed') >= total_amount_kurus THEN 'refunded' ELSE 'partially_refunded' END ELSE status END, review_reason = CASE WHEN ? = 'completed' THEN 'İade sonrası kullanılabilir hakların değerlendirilmesi için yönetici incelemesi gerekiyor.' ELSE review_reason END, updated_at = ? WHERE id = ?`, params: [pokRefundStatus, pokRefundStatus, pokOrder.id, pokRefundStatus, now.getTime(), pokOrder.id], minChanges: 1 },
-    { sql: `UPDATE shopier_webhook_events SET pok_order_id = ?, processing_status = 'processed', error_reason = ?, processed_at = ? WHERE id = ?`, params: [pokOrder.id, pokRefundStatus === "completed" ? "İade doğrulandı; destek hakları değişmeden bırakıldı ve yönetici incelemesi gerekiyor." : null, now.getTime(), webhookEventId], minChanges: 1 },
-    { sql: `INSERT INTO audit_logs (id, actor_user_id, actor_role, action, target_type, target_id, outcome, description, details_json, ip_hash, created_at) VALUES (?, NULL, 'system', 'SHOPIER_REFUND_EVENT_PROCESSED', 'order', ?, 'success', ?, ?, ?, ?)`, params: [randomUUID(), pokOrder.id, `${pokOrder.orderCode} iade olayı (${params.eventType} / ${refundStatus}) işlendi.`, JSON.stringify({ shopierRefundId, shopierOrderId: refundOrderId, refundTotalKurus, resultingStatus: nextOrderStatus }), hashClientIp(params.request), now.getTime()] },
-  ]);
+  const nowMs = Date.now();
+  let nextOrderStatus: PokOrderStatus = pokOrder.status;
+  if (pokRefundStatus === "requested") {
+    nextOrderStatus = "refund_pending";
+  } else if (pokRefundStatus === "completed") {
+    const allCompleted = await db
+      .select()
+      .from(refunds)
+      .where(and(eq(refunds.pokOrderId, pokOrder.id), eq(refunds.status, "completed")));
+    const priorRefunded = allCompleted
+      .filter((r) => r.shopierRefundId !== shopierRefundId)
+      .reduce((acc, r) => acc + r.amountKurus, 0);
+    const totalRefunded = priorRefunded + refundTotalKurus;
+    nextOrderStatus = totalRefunded >= pokOrder.totalAmountKurus ? "refunded" : "partially_refunded";
+  }
+
+  const refundSteps: AtomicSqlStep[] = [];
+  if (!existingRefund) {
+    refundSteps.push({
+      sql: `INSERT INTO refunds
+            (id, payment_id, order_id, pok_order_id, shopier_refund_id, shopier_order_id, amount_kurus, currency, reason, shopier_status, status, created_at, completed_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [
+        crypto.randomUUID(),
+        paymentRow.id,
+        paymentRow.orderId,
+        pokOrder.id,
+        shopierRefundId,
+        refundOrderId,
+        refundTotalKurus,
+        refundCurrency,
+        verifiedRefund?.note ?? (params.rawRefundData.note as string) ?? "Shopier iade bildirimi",
+        refundStatus || null,
+        pokRefundStatus,
+        nowMs,
+        pokRefundStatus === "completed" ? nowMs : null,
+      ],
+    });
+  } else {
+    refundSteps.push({
+      sql: `UPDATE refunds
+            SET shopier_status = ?, status = ?, completed_at = ?
+            WHERE id = ?`,
+      params: [
+        refundStatus || existingRefund.shopierStatus,
+        pokRefundStatus,
+        pokRefundStatus === "completed" ? existingRefund.completedAt?.getTime() ?? nowMs : null,
+        existingRefund.id,
+      ],
+    });
+  }
+
+  refundSteps.push({
+    sql: `UPDATE orders SET status = ?, updated_at = ? WHERE id = ?`,
+    params: [nextOrderStatus, nowMs, pokOrder.id],
+  });
+
+  // Tam iade durumunda aktif haklar iptal edilir; kullanılmış destek dakikaları veya proje teslim
+  // geçmişi kesinlikle silinmez / gelişigüzel geri çevrilmez. Kısmi iadede haklar incelemeye bırakılır.
+  if (nextOrderStatus === "refunded") {
+    refundSteps.push(
+      {
+        sql: `UPDATE subscriptions
+              SET status = 'cancelled'
+              WHERE status = 'active'
+                AND id IN (SELECT subscription_id FROM support_entitlements WHERE pok_order_id = ? AND subscription_id IS NOT NULL)`,
+        params: [pokOrder.id],
+      },
+      {
+        sql: `UPDATE support_entitlements
+              SET status = 'revoked'
+              WHERE pok_order_id = ? AND status = 'active'`,
+        params: [pokOrder.id],
+      },
+    );
+  }
+
+  const [cust] = await db
+    .select({ userId: customers.userId })
+    .from(customers)
+    .where(eq(customers.id, pokOrder.customerId))
+    .limit(1);
+
+  refundSteps.push(
+    {
+      sql: `UPDATE shopier_webhook_events
+            SET pok_order_id = ?, processing_status = 'processed', processed_at = ?
+            WHERE id = ?`,
+      params: [pokOrder.id, nowMs, webhookEventId],
+    },
+    buildOutboxNotificationStep({
+      userId: cust?.userId ?? null,
+      channel: "internal_panel",
+      templateKey: "order_refund_updated",
+      eventKey: `order:refund:${shopierRefundId}:${nextOrderStatus}`,
+      payload: { pokOrderId: pokOrder.id, nextOrderStatus, refundTotalKurus },
+      nowMs,
+    }),
+    buildAuditLogStep({
+      actorRole: "system",
+      action:
+        nextOrderStatus === "partially_refunded"
+          ? "ORDER_PARTIAL_REFUND_REVIEW"
+          : "SHOPIER_REFUND_EVENT_PROCESSED",
+      targetType: "order",
+      targetId: pokOrder.id,
+      description: `${pokOrder.orderCode} iade olayı (${params.eventType} / ${refundStatus}) -> ${nextOrderStatus}`,
+      details: { shopierRefundId, shopierOrderId: refundOrderId, refundTotalKurus, nextOrderStatus },
+      request: params.request,
+      nowMs,
+    }),
+  );
+
+  const adapter = getAdapterForDb(db);
+  await adapter.executeAtomic(refundSteps);
 
   return {
     httpStatus: 200,
@@ -1263,6 +1658,7 @@ export async function adminRequeryShopierOrder(
     actorRole: AppRoleCode;
     apiClient?: IShopierApiClient;
     request?: Request;
+    atomicOptions?: AtomicExecutionOptions;
   },
 ) {
   if (params.actorRole !== "admin") {
@@ -1307,6 +1703,7 @@ export async function adminVerifyAndLinkOrderManual(
     actorRole: AppRoleCode;
     apiClient?: IShopierApiClient;
     request?: Request;
+    atomicOptions?: AtomicExecutionOptions;
   },
 ) {
   if (params.actorRole !== "admin") {
@@ -1370,58 +1767,100 @@ export async function adminVerifyAndLinkOrderManual(
     );
   }
 
-  const now = new Date();
-  await db
-    .update(orders)
-    .set({
-      status: "paid",
-      fulfillmentStatus: verifiedOrder.status === "fulfilled" ? "fulfilled" : "in_progress",
-      matchStatus: "manual_matched",
-      shopierOrderId: verifiedOrder.id,
-      paidAt: pokOrder.paidAt ?? now,
-      reviewReason: reason,
-      reviewEvidenceRef: evidenceRef,
-      reviewedByUserId: params.actorUserId,
-      reviewedAt: now,
-      updatedAt: now,
-    })
-    .where(eq(orders.id, pokOrder.id));
-
-  const { bridgeId } = await ensureShopierOrderBridgeAndPayment(db, {
+  const nowMs = Date.now();
+  const { bridgeId, steps: bridgeSteps } = await buildShopierBridgeAndPaymentSteps(db, {
     pokOrder,
     shopierOrder: verifiedOrder,
     verificationMethod: "admin_manual",
-    actorUserId: params.actorUserId,
+    nowMs,
   });
 
-  await grantEntitlementsForPaidOrder(db, {
-    pokOrderId: pokOrder.id,
+  const entitlementBuild = await buildEntitlementGrantSteps(db, {
+    pokOrder,
     shopierOrderBridgeId: bridgeId,
     actorUserId: params.actorUserId,
+    nowMs,
   });
 
-  if (params.webhookEventId) {
-    await db
-      .update(shopierWebhookEvents)
-      .set({
-        pokOrderId: pokOrder.id,
-        processingStatus: "processed",
-        errorReason: `Yönetici manuel eşleştirmesi: ${reason}`,
-        processedAt: now,
-      })
-      .where(eq(shopierWebhookEvents.id, params.webhookEventId));
+  if (entitlementBuild.corruptSnapshotError) {
+    throw new Error(entitlementBuild.corruptSnapshotError);
   }
 
-  await recordAuditLog(db, {
-    actorUserId: params.actorUserId,
-    actorRole: params.actorRole,
-    action: "ADMIN_MANUAL_ORDER_VERIFIED",
-    targetType: "order",
-    targetId: pokOrder.id,
-    description: `${pokOrder.orderCode} <-> Shopier #${shopierOrderId} yönetici tarafından doğrulandı.`,
-    details: { shopierOrderId, evidenceRef, reason, amountKurus: pokOrder.totalAmountKurus },
-    request: params.request,
-  });
+  const [cust] = await db
+    .select({ userId: customers.userId })
+    .from(customers)
+    .where(eq(customers.id, pokOrder.customerId))
+    .limit(1);
+
+  const manualSteps: AtomicSqlStep[] = [
+    {
+      sql: `UPDATE orders
+            SET status = 'paid',
+                fulfillment_status = ?,
+                match_status = 'manual_matched',
+                shopier_order_id = ?,
+                paid_at = ?,
+                review_reason = ?,
+                review_evidence_ref = ?,
+                reviewed_by_user_id = ?,
+                reviewed_at = ?,
+                updated_at = ?
+            WHERE id = ? AND status NOT IN ('cancelled', 'refunded')`,
+      params: [
+        verifiedOrder.status === "fulfilled" ? "fulfilled" : "in_progress",
+        verifiedOrder.id,
+        pokOrder.paidAt?.getTime() ?? nowMs,
+        reason,
+        evidenceRef,
+        params.actorUserId,
+        nowMs,
+        nowMs,
+        pokOrder.id,
+      ],
+      minChanges: 1,
+      conflictMessage: "Sipariş durumu eşzamanlı değiştiği için manuel onay geri alındı.",
+    },
+    ...bridgeSteps,
+    ...entitlementBuild.steps,
+  ];
+
+  if (params.webhookEventId) {
+    manualSteps.push({
+      sql: `UPDATE shopier_webhook_events
+            SET pok_order_id = ?, processing_status = 'processed', error_reason = ?, processed_at = ?
+            WHERE id = ?`,
+      params: [pokOrder.id, `Yönetici manuel eşleştirmesi: ${reason}`, nowMs, params.webhookEventId],
+    });
+  }
+
+  manualSteps.push(
+    buildOutboxNotificationStep({
+      userId: cust?.userId ?? null,
+      channel: "internal_panel",
+      templateKey: "order_paid",
+      eventKey: `order:paid:${pokOrder.id}`,
+      payload: {
+        pokOrderId: pokOrder.id,
+        orderCode: pokOrder.orderCode,
+        amountKurus: pokOrder.totalAmountKurus,
+      },
+      nowMs,
+    }),
+    buildAuditLogStep({
+      actorUserId: params.actorUserId,
+      actorRole: params.actorRole,
+      action: "ADMIN_MANUAL_ORDER_VERIFIED",
+      targetType: "order",
+      targetId: pokOrder.id,
+      description: `${pokOrder.orderCode} <-> Shopier #${shopierOrderId} yönetici tarafından doğrulandı.`,
+      details: { shopierOrderId, evidenceRef, reason, amountKurus: pokOrder.totalAmountKurus },
+      request: params.request,
+      nowMs,
+    }),
+  );
+
+  const adapter = getAdapterForDb(db);
+  await adapter.executeAtomic(manualSteps, params.atomicOptions);
 
   return { orderCode: pokOrder.orderCode, shopierOrderId };
 }

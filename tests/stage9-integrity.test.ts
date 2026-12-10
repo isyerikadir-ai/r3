@@ -1,130 +1,1056 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { LocalSqliteAdapter } from "~/server/db/adapters/localSqlite";
-import { uploadPrivateFile, inspectPrivateFileReconciliation, deletePrivateFileAuthorized } from "~/server/repositories/fileRepository";
-import { InMemoryPrivateStorageAdapter } from "~/server/services/privateFiles";
-import { dispatchEmailNotification, queueEmailNotification } from "~/server/services/notificationOutbox";
-import type { IEmailProvider, OutgoingEmail } from "~/server/services/email";
-import { parseRevisionLimitFromSnapshot } from "~/server/repositories/projectRepository";
+import { join, resolve } from "node:path";
+import { eq } from "drizzle-orm";
+import { afterAll, describe, expect, it } from "vitest";
+import { getPlatformProxy } from "wrangler";
+import { ensureInitialAdminAccount } from "~/server/auth/adminSeed";
+import { createAuthInstance, resetAuthCacheForTests } from "~/server/auth/auth";
+import { D1DatabaseAdapter } from "~/server/db/adapters/d1";
+import { getLocalDatabase, resetLocalDatabaseForTests } from "~/server/db/client";
+import {
+  auditLogs,
+  customers,
+  notifications,
+  orderItems,
+  orders,
+  privateFiles,
+  projectBriefs,
+  projects,
+  projectStatusHistory,
+  revisions,
+  serviceCategories,
+  serviceProductSnapshots,
+  shopierOrders,
+  subscriptions,
+  supportEntitlements,
+  supportSessions,
+  supportUsage,
+  users,
+} from "~/server/db/schema";
+import { parseSnapshotRevisionPolicy } from "~/server/domain/projectStateMachine";
+import {
+  deletePrivateFileAuthorized,
+  downloadPrivateFileAuthorized,
+  inspectPrivateFileReconciliation,
+  listPrivateFilesForCustomer,
+  reconcilePendingPrivateFiles,
+  uploadPrivateFile,
+} from "~/server/repositories/fileRepository";
+import {
+  createPokOrderForCustomer,
+  processShopierWebhook,
+} from "~/server/repositories/orderRepository";
+import { createServiceProduct, updateServiceProduct } from "~/server/repositories/packageRepository";
+import {
+  createProjectRecord,
+  listBriefsForStaff,
+  listRevisionsForStaff,
+  requestCustomerProjectRevision,
+  submitCustomerProjectBrief,
+  updateProjectStatus,
+  updateRevisionByStaff,
+} from "~/server/repositories/projectRepository";
+import {
+  completeSupportSessionByStaff,
+  getCustomerSupportBalance,
+  grantSupportEntitlementByAdmin,
+  listSupportOverviewForStaff,
+  startSupportSessionByStaff,
+} from "~/server/repositories/supportMinutesRepository";
+import { createCustomerTicket } from "~/server/repositories/supportRepository";
+import { buildOutboxNotificationStep, dispatchPendingNotifications, retryNotificationByAdmin } from "~/server/services/notificationService";
+import { InMemoryPrivateStorageAdapter, R2PrivateStorageAdapter } from "~/server/services/privateFiles";
+import { computeShopierWebhookSignature, type IShopierApiClient } from "~/server/services/shopier";
+import type { WorkerEnv } from "../workers/app";
 
-describe("Aşama 9 — atomik SQLite işlemleri", () => {
-  const dirs: string[] = [];
-  afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const tempDirs: string[] = [];
 
-  it("ara adım başarısız olunca önceki kayıtları geri alır", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pok-stage9-"));
-    dirs.push(dir);
-    const adapter = new LocalSqliteAdapter(join(dir, "test.sqlite"));
-    const rowId = crypto.randomUUID();
-    try {
-      await expect(adapter.executeAtomic([
-        { sql: `INSERT INTO audit_logs (id, action, target_type, target_id, outcome) VALUES (?, 'TEST', 'test', 'target', 'success')`, params: [rowId] },
-        { sql: `INSERT INTO __stage9_missing_table__ (id) VALUES (1)`, params: [] },
-      ])).rejects.toThrow();
-      const row = adapter.sqlite.prepare(`SELECT id FROM audit_logs WHERE id = ?`).get(rowId);
-      expect(row).toBeUndefined();
-    } finally {
-      adapter.close();
-    }
+function useTempDb() {
+  const dir = mkdtempSync(join(tmpdir(), "pok-stage9-"));
+  tempDirs.push(dir);
+  process.env.POK_DB_PATH = join(dir, "test.sqlite");
+  process.env.POK_STORAGE_DIR = join(dir, "storage");
+  process.env.BETTER_AUTH_SECRET = "pok-stage9-integrity-secret-minimum-32-chars!";
+  process.env.BETTER_AUTH_URL = "http://localhost:5173";
+  resetAuthCacheForTests();
+  resetLocalDatabaseForTests();
+  return dir;
+}
+
+async function createVerifiedCustomer(email: string, name: string) {
+  const { adapter, db } = getLocalDatabase();
+  const auth = createAuthInstance({ adapter });
+  await auth.api.signUpEmail({
+    body: {
+      email,
+      password: "StrongPassword123!",
+      name,
+      firstName: name.split(" ")[0] || "Test",
+      lastName: name.split(" ")[1] || "Müşteri",
+    } as never,
   });
+  const [userRow] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+  await db.update(users).set({ emailVerified: true }).where(eq(users.id, userRow!.id));
+  const customerCode = await adapter.assignCustomerCode(userRow!.id);
+  const [cust] = await db.select().from(customers).where(eq(customers.userId, userRow!.id)).limit(1);
+  return { user: userRow!, customer: cust!, customerCode };
+}
 
-  it("snapshot revizyon semantiğinde null sınırsız, 0 kapalıdır ve bozuk değerler reddedilir", () => {
-    expect(parseRevisionLimitFromSnapshot('{"revisionLimit":null}')).toBeNull();
-    expect(parseRevisionLimitFromSnapshot('{"revisionLimit":0}')).toBe(0);
-    expect(parseRevisionLimitFromSnapshot('{"revisionLimit":2}')).toBe(2);
-    for (const malformed of ["{", "{}", "[]", '{"revisionLimit":-1}', '{"revisionLimit":"unlimited"}']) {
-      expect(() => parseRevisionLimitFromSnapshot(malformed)).toThrow();
-    }
+async function seedAdmin() {
+  const { adapter } = getLocalDatabase();
+  const res = await ensureInitialAdminAccount({
+    adapter,
+    email: "admin-stage9@example.com",
+    password: "AdminStage9Password!",
+    firstName: "POK",
+    lastName: "Admin",
   });
+  return res.userId;
+}
 
-  it("audit yazımı başarısız upload metadata'sını pending bırakır ve dosyayı reconciliation için bulur", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pok-stage9-file-"));
-    dirs.push(dir);
-    const adapter = new LocalSqliteAdapter(join(dir, "test.sqlite"));
-    const userId = crypto.randomUUID();
-    adapter.sqlite.prepare(`INSERT INTO users (id, name, first_name, last_name, email, created_at, updated_at) VALUES (?, 'Stage Nine', 'Stage', 'Nine', ?, ?, ?)`)
-      .run(userId, `${userId}@example.test`, Date.now(), Date.now());
-    const storage = new InMemoryPrivateStorageAdapter();
-    adapter.sqlite.exec(`CREATE TRIGGER fail_stage9_file_audit BEFORE INSERT ON audit_logs WHEN NEW.action = 'PRIVATE_FILE_UPLOADED' BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END`);
-    try {
-      await expect(uploadPrivateFile(adapter.db, storage, {
-        fileName: "notes.txt",
-        declaredMime: "text/plain",
-        bytes: new TextEncoder().encode("hello"),
-        scope: "admin_internal",
-        actorUserId: userId,
+async function applyDrizzleMigrationsToD1(d1: D1Database) {
+  const dir = resolve(process.cwd(), "drizzle");
+  const files = readdirSync(dir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  for (const file of files) {
+    const raw = readFileSync(resolve(dir, file), "utf8");
+    const chunks = raw
+      .split("--> statement-breakpoint")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const stmt of chunks) {
+      await d1.prepare(stmt).run();
+    }
+  }
+}
+
+afterAll(() => {
+  resetAuthCacheForTests();
+  resetLocalDatabaseForTests();
+  for (const dir of tempDirs) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyonu ve Eşzamanlılık Testleri", () => {
+  it("1-2. Hata enjeksiyonu: proje oluşturma ve brief kaydında atomik geri alma (zero partial state)", async () => {
+    useTempDb();
+    const { db } = getLocalDatabase();
+    const adminId = await seedAdmin();
+    const c1 = await createVerifiedCustomer("atomic1@example.com", "Atomik Müşteri");
+
+    // 1) Proje oluşturma sırasında audit adımında (adım 3) hata oluşursa proje ve geçmişi geri alınır
+    await expect(
+      createProjectRecord(db, {
+        customerId: c1.customer.id,
+        title: "Geri Alınacak Proje",
+        actorUserId: adminId,
         actorRole: "admin",
-      })).rejects.toThrow();
-      const pending = adapter.sqlite.prepare(`SELECT id, delete_status, r2_key FROM private_files`).get() as { id: string; delete_status: string; r2_key: string };
-      expect(pending.delete_status).toBe("upload_pending");
-      expect(await storage.get(pending.r2_key)).not.toBeNull();
-      await storage.put("priv/orphan-object", new TextEncoder().encode("orphan"), { contentType: "text/plain" });
-      const inventory = await inspectPrivateFileReconciliation(adapter.db, storage, "admin");
-      expect(inventory.inventoryTruncated).toBe(false);
-      expect(inventory.files).toEqual([
-        { fileId: pending.id, status: "upload_pending", objectPresent: true, actionRequired: true },
-        { fileId: null, storageKey: "priv/orphan-object", status: "orphan_object", objectPresent: true, actionRequired: true },
-      ]);
-    } finally {
-      adapter.close();
-    }
+        atomicOptions: { injectFailureAtStep: 3 },
+      }),
+    ).rejects.toThrow("Enjekte edilen atomik işlem hatası");
+
+    expect(await db.select().from(projects)).toHaveLength(0);
+    expect(await db.select().from(projectStatusHistory)).toHaveLength(0);
+
+    // Normal şekilde proje oluştur
+    const created = await createProjectRecord(db, {
+      customerId: c1.customer.id,
+      title: "Atomik Brief Test Projesi",
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+
+    // 2) Brief kaydından sonra durum geçmişi adımında (adım 1) hata oluşursa brief de geri alınır
+    await expect(
+      submitCustomerProjectBrief(db, {
+        projectId: created.projectId,
+        customerId: c1.customer.id,
+        userId: c1.user.id,
+        siteName: "Bozuk Brief Denemesi",
+        sector: "Yazılım",
+        hasDomain: true,
+        hasHosting: false,
+        hasEmail: false,
+        atomicOptions: { injectFailureAtStep: 1 },
+      }),
+    ).rejects.toThrow("Enjekte edilen atomik işlem hatası");
+
+    expect(await db.select().from(projectBriefs)).toHaveLength(0);
+    const [projAfterFail] = await db
+      .select()
+      .from(projects)
+      .where(eq(projects.id, created.projectId));
+    expect(projAfterFail?.status).toBe("brief_pending");
+    expect(await listBriefsForStaff(db)).toHaveLength(0);
   });
 
-  it("notification eventKey mükerrer kuyruğu önler ve başarısız sağlayıcı gönderimini gecikmeli retry eder", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pok-stage9-mail-"));
-    dirs.push(dir);
-    const adapter = new LocalSqliteAdapter(join(dir, "test.sqlite"));
-    const userId = crypto.randomUUID();
-    adapter.sqlite.prepare(`INSERT INTO users (id, name, first_name, last_name, email, created_at, updated_at) VALUES (?, 'Stage Nine', 'Stage', 'Nine', ?, ?, ?)`)
-      .run(userId, `${userId}@example.test`, Date.now(), Date.now());
-    const email: OutgoingEmail = { to: `${userId}@example.test`, subject: "Talep alındı", templateKey: "support_update", actionUrl: "", html: "<p>Alındı</p>", text: "Talebiniz alındı." };
-    const provider: IEmailProvider = { send: async () => ({ sent: false, provider: "local-preview", errorCode: "E_TEMPORARY" }) };
-    try {
-      const id = await queueEmailNotification(adapter.db, { eventKey: "ticket-created:once", userId, email });
-      expect(await queueEmailNotification(adapter.db, { eventKey: "ticket-created:once", userId, email })).toBe(id);
-      const first = await dispatchEmailNotification(adapter.db, adapter, provider, id);
-      expect(first).toMatchObject({ sent: false, skipped: false, errorCode: "E_TEMPORARY" });
-      const failed = adapter.sqlite.prepare(`SELECT status, attempt_count FROM notifications WHERE id = ?`).get(id) as { status: string; attempt_count: number };
-      expect(failed).toEqual({ status: "failed", attempt_count: 1 });
-      adapter.sqlite.prepare(`UPDATE notifications SET next_retry_at = ? WHERE id = ?`).run(Date.now() - 1, id);
-      const successProvider: IEmailProvider = { send: async () => ({ sent: true, provider: "local-preview" }) };
-      expect(await dispatchEmailNotification(adapter.db, adapter, successProvider, id)).toMatchObject({ sent: true, skipped: false });
-      const sent = adapter.sqlite.prepare(`SELECT status, attempt_count, sent_at FROM notifications WHERE id = ?`).get(id) as { status: string; attempt_count: number; sent_at: number | null };
-      expect(sent.status).toBe("sent");
-      expect(sent.attempt_count).toBe(2);
-      expect(sent.sent_at).toBeTruthy();
-    } finally {
-      adapter.close();
-    }
+  it("3-6 & 13. Revizyon limit politikası (0, pozitif, null, bozuk JSON), snapshot izolasyonu, eşzamanlılık ve IDOR", async () => {
+    useTempDb();
+    const { adapter, db } = getLocalDatabase();
+    const adminId = await seedAdmin();
+    const c1 = await createVerifiedCustomer("rev1@example.com", "Revizyon Bir");
+    const c2 = await createVerifiedCustomer("rev2@example.com", "Revizyon İki");
+
+    const [webCat] = await db
+      .select()
+      .from(serviceCategories)
+      .where(eq(serviceCategories.slug, "web_design"))
+      .limit(1);
+
+    // A) Pozitif limit = 1 olan ürün -> siparişten sonra paket 5 revizyona çıkarılsa bile eski sipariş 1'de kalır
+    const cappedProdId = await createServiceProduct(
+      db,
+      {
+        categoryId: webCat!.id,
+        slug: "stage9-rev-cap-1",
+        name: "1 Revizyonlu Web Paketi",
+        description: "Test paketi",
+        priceKurus: 150_000,
+        vatDisplayMode: "excluded_note",
+        revisionLimit: 1,
+        pageLimit: 5,
+        supportMinutes: null,
+        extraMinutesAmount: null,
+        isActive: true,
+        shopierProductRef: "SHP-CAP-1",
+        shopierCheckoutUrl: "https://www.shopier.com/ShowProductNew/products.php?id=9001",
+        includedFeatures: ["Mobil uyum"],
+        excludedFeatures: ["Hosting"],
+      },
+      { userId: adminId, role: "admin" },
+    );
+
+    const ord1 = await createPokOrderForCustomer(db, adapter, {
+      customerId: c1.customer.id,
+      customerCode: c1.customerCode,
+      customerEmail: c1.user.email,
+      productId: cappedProdId,
+    });
+    await db.update(orders).set({ status: "paid", paidAt: new Date() }).where(eq(orders.id, ord1.orderId));
+
+    // Paketi sonradan 5 revizyona güncelle -> eski siparişin snapshot'ı 1 olarak kalmalı!
+    await updateServiceProduct(
+      db,
+      cappedProdId,
+      {
+        categoryId: webCat!.id,
+        slug: "stage9-rev-cap-1",
+        name: "Güncellenmiş Paket",
+        description: "Test paketi",
+        priceKurus: 250_000,
+        vatDisplayMode: "excluded_note",
+        revisionLimit: 5,
+        pageLimit: 5,
+        supportMinutes: null,
+        extraMinutesAmount: null,
+        isActive: true,
+        shopierProductRef: "SHP-CAP-1",
+        shopierCheckoutUrl: "https://www.shopier.com/ShowProductNew/products.php?id=9001",
+        includedFeatures: ["Mobil uyum"],
+        excludedFeatures: ["Hosting"],
+      },
+      { userId: adminId, role: "admin" },
+    );
+
+    const cappedProj = await createProjectRecord(db, {
+      customerId: c1.customer.id,
+      pokOrderId: ord1.orderId,
+      title: "Sınırlı Revizyon Projesi",
+      status: "preview_ready",
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+
+    // IDOR: Müşteri 2, Müşteri 1'in projesinde revizyon açamaz
+    await expect(
+      requestCustomerProjectRevision(db, {
+        projectId: cappedProj.projectId,
+        customerId: c2.customer.id,
+        userId: c2.user.id,
+        requestNotes: "Yetkisiz çapraz müşteri revizyon talebi denemesi.",
+      }),
+    ).rejects.toThrow("yetkiniz yok");
+
+    // Eşzamanlı 2 revizyon talebi (limit=1): yalnızca 1'i başarılı olmalı!
+    const concurrentRevs = await Promise.allSettled([
+      requestCustomerProjectRevision(db, {
+        projectId: cappedProj.projectId,
+        customerId: c1.customer.id,
+        userId: c1.user.id,
+        requestNotes: "Eşzamanlı birinci revizyon talebi açıklaması.",
+      }),
+      requestCustomerProjectRevision(db, {
+        projectId: cappedProj.projectId,
+        customerId: c1.customer.id,
+        userId: c1.user.id,
+        requestNotes: "Eşzamanlı ikinci revizyon talebi açıklaması.",
+      }),
+    ]);
+
+    const fulfilled = concurrentRevs.filter((r) => r.status === "fulfilled");
+    const rejected = concurrentRevs.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+
+    const savedRevs = await db
+      .select()
+      .from(revisions)
+      .where(eq(revisions.projectId, cappedProj.projectId));
+    expect(savedRevs).toHaveLength(1);
+    expect(savedRevs[0]?.revisionNo).toBe(1);
+
+    // B) revisionLimit: 0 -> dahil revizyon hakkı yok
+    const zeroProdId = await createServiceProduct(
+      db,
+      {
+        categoryId: webCat!.id,
+        slug: "stage9-rev-zero",
+        name: "Revizyonsuz Başlangıç",
+        description: "0 revizyon",
+        priceKurus: 90_000,
+        vatDisplayMode: "excluded_note",
+        revisionLimit: 0,
+        pageLimit: 1,
+        supportMinutes: null,
+        extraMinutesAmount: null,
+        isActive: true,
+        shopierProductRef: "SHP-ZERO",
+        shopierCheckoutUrl: "https://www.shopier.com/ShowProductNew/products.php?id=9002",
+        includedFeatures: [],
+        excludedFeatures: [],
+      },
+      { userId: adminId, role: "admin" },
+    );
+    const ordZero = await createPokOrderForCustomer(db, adapter, {
+      customerId: c1.customer.id,
+      customerCode: c1.customerCode,
+      customerEmail: c1.user.email,
+      productId: zeroProdId,
+    });
+    const zeroProj = await createProjectRecord(db, {
+      customerId: c1.customer.id,
+      pokOrderId: ordZero.orderId,
+      title: "0 Revizyonlu Proje",
+      status: "preview_ready",
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+
+    await expect(
+      requestCustomerProjectRevision(db, {
+        projectId: zeroProj.projectId,
+        customerId: c1.customer.id,
+        userId: c1.user.id,
+        requestNotes: "Sıfır haklı pakette revizyon açma denemesi.",
+      }),
+    ).rejects.toThrow("0 revizyon");
+
+    // C) revisionLimit: null -> sınırsız revizyon, revisionNo sıralı artar
+    const nullProdId = await createServiceProduct(
+      db,
+      {
+        categoryId: webCat!.id,
+        slug: "stage9-rev-unlimited",
+        name: "Sınırsız Revizyonlu Kurumsal",
+        description: "null revizyon",
+        priceKurus: 350_000,
+        vatDisplayMode: "excluded_note",
+        revisionLimit: null,
+        pageLimit: 10,
+        supportMinutes: null,
+        extraMinutesAmount: null,
+        isActive: true,
+        shopierProductRef: "SHP-UNL",
+        shopierCheckoutUrl: "https://www.shopier.com/ShowProductNew/products.php?id=9003",
+        includedFeatures: [],
+        excludedFeatures: [],
+      },
+      { userId: adminId, role: "admin" },
+    );
+    const ordUnl = await createPokOrderForCustomer(db, adapter, {
+      customerId: c1.customer.id,
+      customerCode: c1.customerCode,
+      customerEmail: c1.user.email,
+      productId: nullProdId,
+    });
+    const unlProj = await createProjectRecord(db, {
+      customerId: c1.customer.id,
+      pokOrderId: ordUnl.orderId,
+      title: "Sınırsız Revizyonlu Proje",
+      status: "preview_ready",
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+    const unlRes = await Promise.all([
+      requestCustomerProjectRevision(db, {
+        projectId: unlProj.projectId,
+        customerId: c1.customer.id,
+        userId: c1.user.id,
+        requestNotes: "Sınırsız pakette birinci eşzamanlı revizyon.",
+      }),
+      requestCustomerProjectRevision(db, {
+        projectId: unlProj.projectId,
+        customerId: c1.customer.id,
+        userId: c1.user.id,
+        requestNotes: "Sınırsız pakette ikinci eşzamanlı revizyon.",
+      }),
+    ]);
+    expect(unlRes.map((r) => r.revisionNo).sort()).toEqual([1, 2]);
+
+    // D) Bozuk snapshot JSON hak kontrolünü atlatamaz; güvenli biçimde reddeder ve audit log yazar
+    const [ordItemZero] = await db
+      .select()
+      .from(orderItems)
+      .where(eq(orderItems.orderId, ordZero.orderId))
+      .limit(1);
+    await db
+      .update(serviceProductSnapshots)
+      .set({ scopeJson: "{BOZUK_JSON!!" })
+      .where(eq(serviceProductSnapshots.id, ordItemZero!.productSnapshotId));
+
+    await expect(
+      requestCustomerProjectRevision(db, {
+        projectId: zeroProj.projectId,
+        customerId: c1.customer.id,
+        userId: c1.user.id,
+        requestNotes: "Bozuk snapshot JSON üzerinden revizyon atlatma denemesi.",
+      }),
+    ).rejects.toThrow("bozuk");
+
+    expect(parseSnapshotRevisionPolicy("{}").valid).toBe(false);
+    expect(parseSnapshotRevisionPolicy('{"revisionLimit":-2}').valid).toBe(false);
+    expect(parseSnapshotRevisionPolicy('{"revisionLimit":null}')).toEqual({
+      valid: true,
+      kind: "unlimited",
+    });
+
+    const corruptAudit = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.action, "PROJECT_REVISION_BLOCKED_CORRUPT_SNAPSHOT"));
+    expect(corruptAudit.length).toBeGreaterThanOrEqual(1);
   });
 
-  it("fiziksel silme sonrası metadata hatası dosyayı delete_pending bırakır ve uzlaştırmada görünür", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pok-stage9-delete-"));
-    dirs.push(dir);
-    const adapter = new LocalSqliteAdapter(join(dir, "test.sqlite"));
-    const userId = crypto.randomUUID();
-    adapter.sqlite.prepare(`INSERT INTO users (id, name, first_name, last_name, email, created_at, updated_at) VALUES (?, 'Stage Nine', 'Stage', 'Nine', ?, ?, ?)`)
-      .run(userId, `${userId}@example.test`, Date.now(), Date.now());
+  it("7. Merkezi proje state machine: geçersiz geçişler reddedilir; revizyon tamamlanınca proje preview_ready olur", async () => {
+    useTempDb();
+    const { db } = getLocalDatabase();
+    const adminId = await seedAdmin();
+    const c1 = await createVerifiedCustomer("sm@example.com", "State Machine");
+
+    const smOrderId = crypto.randomUUID();
+    const smSnapId = crypto.randomUUID();
+    await db.insert(serviceProductSnapshots).values({
+      id: smSnapId,
+      productId: null,
+      orderId: smOrderId,
+      name: "State Machine Test Paketi",
+      description: "Test fixture",
+      priceKurus: 1000,
+      currency: "TRY",
+      vatDisplayMode: "included",
+      scopeJson: JSON.stringify({ revisionLimit: 2 }),
+    });
+    await db.insert(shopierOrders).values({
+      id: smOrderId,
+      orderCode: `SM-${smOrderId.slice(0, 8)}`,
+      customerId: c1.customer.id,
+      productSnapshotId: smSnapId,
+      amountKurus: 1000,
+      currency: "TRY",
+      paymentStatus: "paid",
+      fulfillmentStatus: "fulfilled",
+    });
+
+    const proj = await createProjectRecord(db, {
+      customerId: c1.customer.id,
+      orderId: smOrderId,
+      title: "Durum Makinesi Projesi",
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+
+    // Geçersiz: brief_pending -> delivered doğrudan geçiş engellenir
+    await expect(
+      updateProjectStatus(db, {
+        projectId: proj.projectId,
+        toStatus: "delivered",
+        actorUserId: adminId,
+        actorRole: "admin",
+      }),
+    ).rejects.toThrow("Geçersiz proje durum geçişi");
+
+    // Geçerli akış: brief_pending -> designing -> preview_ready
+    await updateProjectStatus(db, {
+      projectId: proj.projectId,
+      toStatus: "designing",
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+    await updateProjectStatus(db, {
+      projectId: proj.projectId,
+      toStatus: "preview_ready",
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+
+    const rev = await requestCustomerProjectRevision(db, {
+      projectId: proj.projectId,
+      customerId: c1.customer.id,
+      userId: c1.user.id,
+      requestNotes: "Yazı boyutunu biraz büyütebilir miyiz?",
+    });
+
+    await updateRevisionByStaff(db, {
+      revisionId: rev.revisionId,
+      status: "completed",
+      responseNotes: "Uygulandı.",
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+
+    const [afterRevProj] = await db
+      .select()
+      .from(projects)
+      .where(eq(projects.id, proj.projectId));
+    expect(afterRevProj?.status).toBe("preview_ready");
+
+    // Geçerli teslim: preview_ready -> delivered, sonra geriye dönüş engelli
+    await updateProjectStatus(db, {
+      projectId: proj.projectId,
+      toStatus: "delivered",
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+    await expect(
+      updateProjectStatus(db, {
+        projectId: proj.projectId,
+        toStatus: "brief_pending",
+        actorUserId: adminId,
+        actorRole: "admin",
+      }),
+    ).rejects.toThrow("Geçersiz proje durum geçişi");
+    expect(await listRevisionsForStaff(db)).toHaveLength(1);
+  });
+
+  it("8. Ödeme webhook tekrarı, kısmi iade ve tam iade kuralları (dakika ve teslimat geçmişi korunur)", async () => {
+    useTempDb();
+    const { adapter, db } = getLocalDatabase();
+    const adminId = await seedAdmin();
+    const c1 = await createVerifiedCustomer("refund1@example.com", "İade Testi");
+
+    const [supCat] = await db
+      .select()
+      .from(serviceCategories)
+      .where(eq(serviceCategories.slug, "support_monthly"))
+      .limit(1);
+
+    const supProdId = await createServiceProduct(
+      db,
+      {
+        categoryId: supCat!.id,
+        slug: "stage9-support-120",
+        name: "Aylık 120 Dk Destek",
+        description: "Test destek paketi",
+        priceKurus: 100_000,
+        vatDisplayMode: "excluded_note",
+        revisionLimit: null,
+        pageLimit: null,
+        supportMinutes: 120,
+        extraMinutesAmount: null,
+        isActive: true,
+        shopierProductRef: "SHP-SUP-120",
+        shopierCheckoutUrl: "https://www.shopier.com/ShowProductNew/products.php?id=9010",
+        includedFeatures: [],
+        excludedFeatures: [],
+      },
+      { userId: adminId, role: "admin" },
+    );
+
+    const ord = await createPokOrderForCustomer(db, adapter, {
+      customerId: c1.customer.id,
+      customerCode: c1.customerCode,
+      customerEmail: c1.user.email,
+      productId: supProdId,
+    });
+
+    const mockApiClient: IShopierApiClient = {
+      isConfigured: () => true,
+      async listOrders() {
+        return [];
+      },
+      async fetchOrderById(id: string) {
+        if (id !== "990011") return null;
+        return {
+          id: "990011",
+          paymentStatus: "paid",
+          status: "unfulfilled",
+          currency: "TRY",
+          totals: { total: "1000.00" },
+          note: `POK Sipariş ${ord.orderCode}`,
+          shippingInfo: { email: c1.user.email },
+          lineItems: [{ productId: "SHP-SUP-120", title: "Aylık 120 Dk", quantity: 1 }],
+        };
+      },
+      async fetchRefundById(refundId: string) {
+        if (refundId === "RF-PARTIAL") {
+          return {
+            id: "RF-PARTIAL",
+            orderId: "990011",
+            status: "succeeded",
+            currency: "TRY",
+            total: "300.00",
+          };
+        }
+        return {
+          id: "RF-FULL",
+          orderId: "990011",
+          status: "succeeded",
+          currency: "TRY",
+          total: "700.00",
+        };
+      },
+    };
+
+    const webhookToken = "test-webhook-secret-token";
+    const bodyOrder = JSON.stringify({ event: "order.created", data: { id: "990011" } });
+    const sigOrder = computeShopierWebhookSignature(bodyOrder, webhookToken);
+
+    // Aynı bildirim 2 kez gönderilse de tek hak tanımlanır
+    const res1 = await processShopierWebhook(db, {
+      request: new Request("https://pok.com.tr/api/webhooks/shopier", {
+        method: "POST",
+        headers: { "shopier-signature": sigOrder },
+      }),
+      rawBody: bodyOrder,
+      webhookToken,
+      apiClient: mockApiClient,
+    });
+    const res2 = await processShopierWebhook(db, {
+      request: new Request("https://pok.com.tr/api/webhooks/shopier", {
+        method: "POST",
+        headers: { "shopier-signature": sigOrder },
+      }),
+      rawBody: bodyOrder,
+      webhookToken,
+      apiClient: mockApiClient,
+    });
+
+    expect(res1.processingStatus).toBe("processed");
+    expect(res2.processingStatus).toBe("duplicate");
+    expect(await db.select().from(supportEntitlements)).toHaveLength(1);
+
+    // Müşteri 25 dakika kullanır
+    const ded = await adapter.deductSupportMinutesAtomic({
+      customerId: c1.customer.id,
+      minutesToDeduct: 25,
+      idempotencyKey: "pre-refund-usage",
+      reasonType: "session_deduction",
+      note: "İade öncesi kullanım",
+      actorUserId: adminId,
+    });
+    expect(ded.ok).toBe(true);
+
+    // Kısmi iade (300 TL): hak aktif kalır ve audit incelemesi yazılır
+    const bodyPartial = JSON.stringify({
+      event: "refund.succeeded",
+      data: { id: "RF-PARTIAL", orderId: "990011", status: "succeeded", total: "300.00" },
+    });
+    const resPartial = await processShopierWebhook(db, {
+      request: new Request("https://pok.com.tr/api/webhooks/shopier", {
+        method: "POST",
+        headers: { "shopier-signature": computeShopierWebhookSignature(bodyPartial, webhookToken) },
+      }),
+      rawBody: bodyPartial,
+      webhookToken,
+      apiClient: mockApiClient,
+    });
+    expect(resPartial.processingStatus).toBe("processed");
+    const [entAfterPartial] = await db.select().from(supportEntitlements);
+    expect(entAfterPartial?.status).toBe("active");
+    expect(entAfterPartial?.usedMinutes).toBe(25);
+
+    // Kalan tutar tam iadeyi tamamlar (300 + 700 = 1000 TL -> refunded):
+    // Aktif hak 'revoked' olur ancak kullanılmış 25 dakika ve usage geçmişi korunur!
+    const bodyFull = JSON.stringify({
+      event: "refund.succeeded",
+      data: { id: "RF-FULL", orderId: "990011", status: "succeeded", total: "700.00" },
+    });
+    await processShopierWebhook(db, {
+      request: new Request("https://pok.com.tr/api/webhooks/shopier", {
+        method: "POST",
+        headers: { "shopier-signature": computeShopierWebhookSignature(bodyFull, webhookToken) },
+      }),
+      rawBody: bodyFull,
+      webhookToken,
+      apiClient: mockApiClient,
+    });
+    const [entAfterFull] = await db.select().from(supportEntitlements);
+    const [subAfterFull] = await db.select().from(subscriptions);
+    expect(entAfterFull?.status).toBe("revoked");
+    expect(entAfterFull?.usedMinutes).toBe(25);
+    expect(subAfterFull?.status).toBe("cancelled");
+    expect((await db.select().from(supportUsage)).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("9-10. Destek oturumu atomik tamamlama: yetersiz bakiyede geri alma, çift ücretlendirme ve negatif bakiye engeli", async () => {
+    useTempDb();
+    const { adapter, db } = getLocalDatabase();
+    const adminId = await seedAdmin();
+    const c1 = await createVerifiedCustomer("mins9@example.com", "Dakika Müşterisi");
+
+    await grantSupportEntitlementByAdmin(db, {
+      customerId: c1.customer.id,
+      totalMinutes: 20,
+      reason: "Aşama 9 bakiye testi",
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+
+    const ticket = await createCustomerTicket(db, adapter, {
+      customerId: c1.customer.id,
+      customerCode: c1.customerCode,
+      userId: c1.user.id,
+      category: "anydesk",
+      subject: "AnyDesk destek testi",
+      description: "Eşzamanlı oturum ve negatif bakiye kontrolü.",
+    });
+
+    const sessId = await startSupportSessionByStaff(db, {
+      ticketId: ticket.ticketId,
+      channel: "anydesk",
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+
+    // Açık kalan oturumlar yönetim özetinde görünür
+    const overviewOpen = await listSupportOverviewForStaff(db);
+    expect(overviewOpen.openSessions).toHaveLength(1);
+    expect(overviewOpen.openSessions[0]?.session.id).toBe(sessId);
+
+    // 1) Yetersiz bakiye (30 dk > 20 dk): oturum 'completed' durumuna YARI KALMAZ, geri alınır!
+    await expect(
+      completeSupportSessionByStaff(db, adapter, {
+        sessionId: sessId,
+        explicitMinutes: 30,
+        billMinutes: true,
+        actorUserId: adminId,
+        actorRole: "admin",
+      }),
+    ).rejects.toThrow("Bakiye negatif olamaz");
+
+    const [sessAfterFail] = await db
+      .select()
+      .from(supportSessions)
+      .where(eq(supportSessions.id, sessId));
+    expect(sessAfterFail?.status).toBe("active");
+    expect(sessAfterFail?.billingSettled).toBe(false);
+
+    // 2) Aynı oturuma eşzamanlı iki tamamlama çağrısı (15 dk): sadece 1 kez 15 dk düşülür
+    const settleCalls = await Promise.all([
+      completeSupportSessionByStaff(db, adapter, {
+        sessionId: sessId,
+        explicitMinutes: 15,
+        billMinutes: true,
+        actorUserId: adminId,
+        actorRole: "admin",
+      }),
+      completeSupportSessionByStaff(db, adapter, {
+        sessionId: sessId,
+        explicitMinutes: 15,
+        billMinutes: true,
+        actorUserId: adminId,
+        actorRole: "admin",
+      }),
+    ]);
+
+    expect(settleCalls.filter((r) => !r.duplicate)).toHaveLength(1);
+    expect((await getCustomerSupportBalance(db, c1.customer.id)).remainingMinutes).toBe(5);
+
+    // 3) Kalan 5 dk üzerine eşzamanlı iki 4 dk düşüm denemesi -> yalnızca 1'i başarılı, bakiye >= 0!
+    const dedCalls = await Promise.all([
+      adapter.deductSupportMinutesAtomic({
+        customerId: c1.customer.id,
+        minutesToDeduct: 4,
+        idempotencyKey: "race-ded-1",
+        reasonType: "admin_adjustment",
+        note: "Eşzamanlı 1",
+      }),
+      adapter.deductSupportMinutesAtomic({
+        customerId: c1.customer.id,
+        minutesToDeduct: 4,
+        idempotencyKey: "race-ded-2",
+        reasonType: "admin_adjustment",
+        note: "Eşzamanlı 2",
+      }),
+    ]);
+    expect(dedCalls.filter((r) => r.ok)).toHaveLength(1);
+    expect(dedCalls.filter((r) => !r.ok)).toHaveLength(1);
+    expect((await getCustomerSupportBalance(db, c1.customer.id)).remainingMinutes).toBe(1);
+  });
+
+  it("11-12. Dosya yükleme telafi silme / delete reconciliation ve outbox bildirim yeniden denemesi", async () => {
+    useTempDb();
+    const { adapter, db } = getLocalDatabase();
+    const adminId = await seedAdmin();
+    const c1 = await createVerifiedCustomer("files-notif@example.com", "Dosya Bildirim");
     const storage = new InMemoryPrivateStorageAdapter();
-    try {
-      const uploaded = await uploadPrivateFile(adapter.db, storage, {
-        fileName: "notes.txt", declaredMime: "text/plain", bytes: new TextEncoder().encode("hello"),
-        scope: "admin_internal", actorUserId: userId, actorRole: "admin",
-      });
-      adapter.sqlite.exec(`CREATE TRIGGER fail_stage9_file_delete BEFORE DELETE ON private_files BEGIN SELECT RAISE(ABORT, 'injected metadata delete failure'); END`);
-      await expect(deletePrivateFileAuthorized(adapter.db, storage, { fileId: uploaded.fileId, actorUserId: userId, actorRole: "admin" })).rejects.toThrow();
-      const pending = adapter.sqlite.prepare(`SELECT delete_status FROM private_files WHERE id = ?`).get(uploaded.fileId) as { delete_status: string };
-      expect(pending.delete_status).toBe("delete_pending");
-      expect(await storage.get(uploaded.r2Key)).toBeNull();
-      expect(await inspectPrivateFileReconciliation(adapter.db, storage, "admin")).toEqual({
-        files: [{ fileId: uploaded.fileId, status: "delete_pending", objectPresent: false, actionRequired: true }],
-        inventoryTruncated: false,
-      });
-    } finally {
-      adapter.close();
-    }
+
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+    const proj = await createProjectRecord(db, {
+      customerId: c1.customer.id,
+      title: "Dosya Tutarlılık Projesi",
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+
+    // A) Fiziksel depolama yazımı başarısız olursa kayıt 'upload_failed' kalır; aktif listeye düşmez
+    const origPut = storage.put.bind(storage);
+    storage.put = async () => {
+      throw new Error("Simulated R2 write failure");
+    };
+    await expect(
+      uploadPrivateFile(db, storage, {
+        fileName: "rapor.pdf",
+        declaredMime: "application/pdf",
+        bytes: pdfBytes,
+        scope: "project_delivery",
+        projectId: proj.projectId,
+        actorUserId: adminId,
+        actorRole: "admin",
+      }),
+    ).rejects.toThrow("Simulated R2 write failure");
+
+    expect(await listPrivateFilesForCustomer(db, c1.customer.id)).toHaveLength(0);
+    const invAfterPutFail = await inspectPrivateFileReconciliation(db, storage, "admin");
+    expect(invAfterPutFail.files.some((f) => f.status === "upload_failed")).toBe(true);
+    const recUploadFail = await reconcilePendingPrivateFiles(db, storage);
+    expect(recUploadFail.reconciled).toBe(1);
+    expect(await db.select().from(privateFiles)).toHaveLength(0);
+
+    // B) Storage yazımı başarılı ancak aktivasyon/audit adımı başarısız olursa 'upload_pending' kalır; reconciliation yakalar
+    storage.put = origPut;
+    await expect(
+      uploadPrivateFile(db, storage, {
+        fileName: "audit-fail.pdf",
+        declaredMime: "application/pdf",
+        bytes: pdfBytes,
+        scope: "project_delivery",
+        projectId: proj.projectId,
+        actorUserId: adminId,
+        actorRole: "admin",
+        atomicOptions: { injectFailureAtStep: 1 },
+      }),
+    ).rejects.toThrow("Enjekte edilen atomik işlem hatası");
+
+    const invPending = await inspectPrivateFileReconciliation(db, storage, "admin");
+    expect(invPending.files.some((f) => f.status === "upload_pending")).toBe(true);
+    await db.delete(privateFiles);
+
+    // C) Başarılı yükleme + silme sırasında DB adımı başarısız olursa 'delete_pending' kalır ve reconcile temizler
+    const uploaded = await uploadPrivateFile(db, storage, {
+      fileName: "teslim.pdf",
+      declaredMime: "application/pdf",
+      bytes: pdfBytes,
+      scope: "project_delivery",
+      projectId: proj.projectId,
+      actorUserId: adminId,
+      actorRole: "admin",
+    });
+
+    await expect(
+      deletePrivateFileAuthorized(db, storage, {
+        fileId: uploaded.fileId,
+        actorUserId: adminId,
+        actorRole: "admin",
+        atomicOptions: { injectFailureAtStep: 0 },
+      }),
+    ).rejects.toThrow("Enjekte edilen atomik işlem hatası");
+
+    // Aktif listelerde ve indirmede görünmemeli
+    expect(await listPrivateFilesForCustomer(db, c1.customer.id)).toHaveLength(0);
+    const dlCheck = await downloadPrivateFileAuthorized(db, storage, {
+      fileId: uploaded.fileId,
+      actorUserId: c1.user.id,
+      actorRole: "customer",
+      actorCustomerId: c1.customer.id,
+    });
+    expect(dlCheck.ok).toBe(false);
+
+    // Reconciliation temizler ve audit log yazar
+    const rec = await reconcilePendingPrivateFiles(db, storage);
+    expect(rec.reconciled).toBe(1);
+    expect(await db.select().from(privateFiles)).toHaveLength(0);
+
+    // C) Notification Outbox: aynı eventKey iki kez eklenmez; sağlayıcı hatasında retry_scheduled olur, sonra gönderilir
+    const eventKey = `test:notif:${proj.projectId}`;
+    await adapter.executeAtomic([
+      buildOutboxNotificationStep({
+        userId: c1.user.id,
+        channel: "email",
+        templateKey: "project_ready",
+        eventKey,
+        payload: { projectId: proj.projectId },
+      }),
+      buildOutboxNotificationStep({
+        userId: c1.user.id,
+        channel: "email",
+        templateKey: "project_ready",
+        eventKey,
+        payload: { projectId: proj.projectId },
+      }),
+    ]);
+
+    const notifRows = await db.select().from(notifications);
+    const matchingNotifs = notifRows.filter((n) => n.eventKey === eventKey);
+    expect(matchingNotifs).toHaveLength(1);
+
+    const failRes = await dispatchPendingNotifications(db, {
+      async send() {
+        return { ok: false, errorCode: "E_SMTP_TEMP" };
+      },
+    });
+    expect(failRes.scheduledRetry).toBeGreaterThanOrEqual(1);
+
+    await retryNotificationByAdmin(db, matchingNotifs[0]!.id);
+    const okRes = await dispatchPendingNotifications(db, {
+      async send() {
+        return { ok: true };
+      },
+    });
+    expect(okRes.sent).toBeGreaterThanOrEqual(1);
+    const [sentRow] = await db
+      .select()
+      .from(notifications)
+      .where(eq(notifications.id, matchingNotifs[0]!.id));
+    expect(sentRow?.status).toBe("sent");
   });
+
+  it("14. D1 Adaptör Eşdeğerliliği: gerçek Miniflare D1 üzerinde atomik geri alma ve eşzamanlı revizyon sınırı", async () => {
+    const proxy = await getPlatformProxy<WorkerEnv>({
+      configPath: "wrangler.jsonc",
+      persist: false,
+    });
+    try {
+      const d1 = proxy.env.DB;
+      await applyDrizzleMigrationsToD1(d1);
+      const d1Adapter = new D1DatabaseAdapter(d1, "cloudflare-d1-stage9");
+      await d1Adapter.ensureBaseSeeded();
+      const db = d1Adapter.db;
+
+      const adminRes = await ensureInitialAdminAccount({
+        adapter: d1Adapter,
+        email: "admin-d1-s9@example.com",
+        password: "AdminD1Stage9Password!",
+        firstName: "D1",
+        lastName: "Admin",
+      });
+
+      // D1 üzerinde müşteri ve web tasarım siparişi (limit=1) oluştur
+      const nowMs = Date.now();
+      const userId = crypto.randomUUID();
+      await d1Adapter.executeAtomic([
+        {
+          sql: `INSERT INTO users (id, name, first_name, last_name, email, email_verified, role, account_status, created_at, updated_at)
+                VALUES (?, 'D1 Müşteri', 'D1', 'Müşteri', 'd1cust@example.com', 1, 'customer', 'active', ?, ?)`,
+          params: [userId, nowMs, nowMs],
+        },
+      ]);
+      const customerCode = await d1Adapter.assignCustomerCode(userId);
+      const [cust] = await db.select().from(customers).where(eq(customers.userId, userId)).limit(1);
+
+      // Fault injection on D1 batch(): step 1 hatasında proje de D1'de oluşturulmamalı!
+      await expect(
+        createProjectRecord(db, {
+          customerId: cust!.id,
+          title: "D1 Rollback Testi",
+          actorUserId: adminRes.userId,
+          actorRole: "admin",
+          atomicOptions: { injectFailureAtStep: 1 },
+        }),
+      ).rejects.toThrow();
+      expect(await db.select().from(projects)).toHaveLength(0);
+
+      const [webCat] = await db
+        .select()
+        .from(serviceCategories)
+        .where(eq(serviceCategories.slug, "web_design"))
+        .limit(1);
+
+      const prodId = await createServiceProduct(
+        db,
+        {
+          categoryId: webCat!.id,
+          slug: "d1-cap-1",
+          name: "D1 Tek Revizyon",
+          description: "D1 testi",
+          priceKurus: 120_000,
+          vatDisplayMode: "excluded_note",
+          revisionLimit: 1,
+          pageLimit: 3,
+          supportMinutes: null,
+          extraMinutesAmount: null,
+          isActive: true,
+          shopierProductRef: "D1-CAP-1",
+          shopierCheckoutUrl: "https://www.shopier.com/ShowProductNew/products.php?id=9911",
+          includedFeatures: [],
+          excludedFeatures: [],
+        },
+        { userId: adminRes.userId, role: "admin" },
+      );
+
+      const ord = await createPokOrderForCustomer(db, d1Adapter, {
+        customerId: cust!.id,
+        customerCode,
+        customerEmail: "d1cust@example.com",
+        productId: prodId,
+      });
+
+      const proj = await createProjectRecord(db, {
+        customerId: cust!.id,
+        pokOrderId: ord.orderId,
+        title: "D1 Revizyon Sınır Testi",
+        status: "preview_ready",
+        actorUserId: adminRes.userId,
+        actorRole: "admin",
+      });
+
+      // D1 üzerinde eşzamanlı 2 revizyon isteği -> limit=1 olduğundan yalnızca 1'i başarılı olur!
+      const d1Revs = await Promise.allSettled([
+        requestCustomerProjectRevision(db, {
+          projectId: proj.projectId,
+          customerId: cust!.id,
+          userId,
+          requestNotes: "D1 birinci eşzamanlı revizyon denemesi.",
+        }),
+        requestCustomerProjectRevision(db, {
+          projectId: proj.projectId,
+          customerId: cust!.id,
+          userId,
+          requestNotes: "D1 ikinci eşzamanlı revizyon denemesi.",
+        }),
+      ]);
+      expect(d1Revs.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      expect(d1Revs.filter((r) => r.status === "rejected")).toHaveLength(1);
+      expect(await db.select().from(revisions)).toHaveLength(1);
+
+      // R2 Storage smoke kontrolü
+      const r2Storage = new R2PrivateStorageAdapter(proxy.env.FILES);
+      const uploaded = await uploadPrivateFile(db, r2Storage, {
+        fileName: "d1-r2-test.pdf",
+        declaredMime: "application/pdf",
+        bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31]),
+        scope: "project_delivery",
+        projectId: proj.projectId,
+        actorUserId: adminRes.userId,
+        actorRole: "admin",
+      });
+      expect(uploaded.fileId).toBeTruthy();
+    } finally {
+      await proxy.dispose();
+    }
+  }, 30_000);
 });
