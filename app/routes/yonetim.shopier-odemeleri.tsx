@@ -31,8 +31,8 @@ import {
   adminVerifyAndLinkOrderManual,
   listOrdersAndShopierQueueForAdmin,
 } from "~/server/repositories/orderRepository";
-import { assertSameOrigin } from "~/server/services/security";
-import { getShopierConfig, type ShopierOrderRecord } from "~/server/services/shopier";
+import { assertSameOrigin, recordAuditLog } from "~/server/services/security";
+import { getShopierApiClient, getShopierConfig, type ShopierOrderRecord } from "~/server/services/shopier";
 
 export function meta() {
   return buildPageMeta({
@@ -72,6 +72,42 @@ export async function action({ request }: ActionFunctionArgs) {
   const { db } = getLocalDatabase();
 
   try {
+    if (intent === "test-connection") {
+      const conn = await getShopierApiClient().checkConnectionReadOnly();
+      await recordAuditLog(db, {
+        actorUserId: actor.user.id,
+        actorRole: actor.user.role,
+        action: "ADMIN_SHOPIER_CONNECTION_CHECKED",
+        targetType: "shopier_api",
+        targetId: "v1",
+        outcome: conn.ok ? "success" : "failed",
+        description: conn.message,
+        request,
+      });
+      return conn.ok ? { ok: conn.message } : { error: conn.message };
+    }
+
+    if (intent === "list-recent-shopier") {
+      const client = getShopierApiClient();
+      if (!client.isConfigured()) {
+        return { error: "SHOPIER_PAT tanımlı olmadığı için Shopier siparişleri listelenemedi." };
+      }
+      const recentOrders = await client.listOrders({ limit: 10 });
+      await recordAuditLog(db, {
+        actorUserId: actor.user.id,
+        actorRole: actor.user.role,
+        action: "ADMIN_SHOPIER_RECENT_ORDERS_LISTED",
+        targetType: "shopier_api",
+        targetId: "orders",
+        description: `Shopier API üzerinden son ${recentOrders.length} sipariş sorgulandı.`,
+        request,
+      });
+      return {
+        ok: `Shopier REST API üzerinden ${recentOrders.length} güncel sipariş kaydı alındı.`,
+        recentShopierOrders: recentOrders,
+      };
+    }
+
     if (intent === "requery") {
       const shopierOrderId = String(formData.get("shopierOrderId") || "").trim();
       if (!shopierOrderId) return { error: "Shopier sipariş ID gereklidir." };
@@ -123,6 +159,7 @@ export default function YonetimShopierOdemeleriPage() {
     ok?: string;
     error?: string;
     inspectedOrder?: ShopierOrderRecord;
+    recentShopierOrders?: ShopierOrderRecord[];
   }>();
   const navigation = useNavigation();
   const isSubmitting = navigation.state === "submitting";
@@ -159,6 +196,51 @@ export default function YonetimShopierOdemeleriPage() {
           Secret) tanımlanmadan canlı Shopier REST API doğrulaması yapılamaz; sistem sahte onay vermez.
         </Alert>
       )}
+
+      <Card>
+        <CardHeader
+          title="Shopier API Bağlantı ve Senkronizasyon Kontrolleri"
+          description="Yalnızca salt-okunur GET uçlarını çağırır; token değerleri hiçbir zaman tarayıcıya veya loglara gönderilmez."
+        />
+        <CardBody className="space-y-4">
+          <div className="flex flex-wrap gap-3">
+            <Form method="post">
+              <input type="hidden" name="intent" value="test-connection" />
+              <Button type="submit" variant="secondary" loading={isSubmitting}>
+                Shopier API Bağlantısını Test Et
+              </Button>
+            </Form>
+            <Form method="post">
+              <input type="hidden" name="intent" value="list-recent-shopier" />
+              <Button type="submit" variant="outline" loading={isSubmitting}>
+                Son Shopier Siparişlerini Listele
+              </Button>
+            </Form>
+          </div>
+
+          {actionData?.recentShopierOrders && (
+            <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-4">
+              <div className="text-xs font-semibold text-[var(--color-primary)] mb-2">
+                Shopier Son Siparişler ({actionData.recentShopierOrders.length})
+              </div>
+              {actionData.recentShopierOrders.length === 0 ? (
+                <p className="text-xs text-[var(--color-text-muted)]">
+                  Shopier mağazasında henüz kayıtlı sipariş bulunmuyor.
+                </p>
+              ) : (
+                <ul className="space-y-1 text-xs">
+                  {actionData.recentShopierOrders.map((so) => (
+                    <li key={so.id} className="font-mono">
+                      #{so.id} · {so.paymentStatus} · {so.totals?.total} {so.currency}
+                      {so.note ? ` · Not: ${so.note.slice(0, 60)}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </CardBody>
+      </Card>
 
       {actionData?.error && (
         <Alert variant="danger" title="İşlem Başarısız">

@@ -174,6 +174,18 @@ class FixtureShopierClient implements IShopierApiClient {
   async fetchRefundById(id: string) {
     return this.refundsMap.get(id) ?? null;
   }
+
+  async checkConnectionReadOnly() {
+    return {
+      configured: this.configured,
+      ok: this.configured,
+      ordersStatus: this.configured ? 200 : null,
+      webhooksStatus: this.configured ? 200 : null,
+      productsStatus: this.configured ? 200 : null,
+      webhookCount: 0,
+      message: this.configured ? "Fixture OK" : "Not configured",
+    };
+  }
 }
 
 describe("POK Aşama 5 — Shopier Entegrasyonu, Sipariş, Webhook Güvenliği ve Eşleştirme Testleri", () => {

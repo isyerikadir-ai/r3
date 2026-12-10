@@ -15,6 +15,7 @@ import {
   notifications,
   orderItems,
   orders,
+  payments,
   privateFiles,
   projectBriefs,
   projects,
@@ -39,6 +40,7 @@ import {
   uploadPrivateFile,
 } from "~/server/repositories/fileRepository";
 import {
+  adminVerifyAndLinkOrderManual,
   createPokOrderForCustomer,
   processShopierWebhook,
 } from "~/server/repositories/orderRepository";
@@ -62,7 +64,11 @@ import {
 import { createCustomerTicket } from "~/server/repositories/supportRepository";
 import { buildOutboxNotificationStep, dispatchPendingNotifications, retryNotificationByAdmin } from "~/server/services/notificationService";
 import { InMemoryPrivateStorageAdapter, R2PrivateStorageAdapter } from "~/server/services/privateFiles";
-import { computeShopierWebhookSignature, type IShopierApiClient } from "~/server/services/shopier";
+import {
+  computeShopierWebhookSignature,
+  getShopierApiClient,
+  type IShopierApiClient,
+} from "~/server/services/shopier";
 import type { WorkerEnv } from "../workers/app";
 
 const tempDirs: string[] = [];
@@ -582,6 +588,17 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
       async listOrders() {
         return [];
       },
+      async checkConnectionReadOnly() {
+        return {
+          configured: true,
+          ok: true,
+          ordersStatus: 200,
+          webhooksStatus: 200,
+          productsStatus: 200,
+          webhookCount: 0,
+          message: "OK",
+        };
+      },
       async fetchOrderById(id: string) {
         if (id !== "990011") return null;
         return {
@@ -1053,4 +1070,181 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
       await proxy.dispose();
     }
   }, 30_000);
+
+  it("15. Sipariş idempotency kapsamlı senaryoları, manuel eşleştirme hata enjeksiyonu ve Shopier API bağlantı kontrolü", async () => {
+    useTempDb();
+    const { adapter, db } = getLocalDatabase();
+    const adminId = await seedAdmin();
+    const c1 = await createVerifiedCustomer("idem1@example.com", "Idem Bir");
+    const c2 = await createVerifiedCustomer("idem2@example.com", "Idem İki");
+
+    const [supCat] = await db
+      .select()
+      .from(serviceCategories)
+      .where(eq(serviceCategories.slug, "support_monthly"))
+      .limit(1);
+
+    const prod1 = await createServiceProduct(
+      db,
+      {
+        categoryId: supCat!.id,
+        slug: "idem-prod-1",
+        name: "Idem Paket 1",
+        description: "Test",
+        priceKurus: 100_000,
+        vatDisplayMode: "excluded_note",
+        revisionLimit: null,
+        pageLimit: null,
+        supportMinutes: 120,
+        extraMinutesAmount: null,
+        isActive: true,
+        shopierProductRef: "IDEM-1",
+        shopierCheckoutUrl: "https://www.shopier.com/ShowProductNew/products.php?id=9981",
+        includedFeatures: [],
+        excludedFeatures: [],
+      },
+      { userId: adminId, role: "admin" },
+    );
+
+    const prod2 = await createServiceProduct(
+      db,
+      {
+        categoryId: supCat!.id,
+        slug: "idem-prod-2",
+        name: "Idem Paket 2",
+        description: "Test",
+        priceKurus: 200_000,
+        vatDisplayMode: "excluded_note",
+        revisionLimit: null,
+        pageLimit: null,
+        supportMinutes: 240,
+        extraMinutesAmount: null,
+        isActive: true,
+        shopierProductRef: "IDEM-2",
+        shopierCheckoutUrl: "https://www.shopier.com/ShowProductNew/products.php?id=9982",
+        includedFeatures: [],
+        excludedFeatures: [],
+      },
+      { userId: adminId, role: "admin" },
+    );
+
+    // 1) Aynı idempotency anahtarıyla eşzamanlı iki istek -> tek sipariş döner
+    const idemKey = "stage9-idem-order-key-00001";
+    const [o1, o2] = await Promise.all([
+      createPokOrderForCustomer(db, adapter, {
+        customerId: c1.customer.id,
+        customerCode: c1.customerCode,
+        customerEmail: c1.user.email,
+        productId: prod1,
+        idempotencyKey: idemKey,
+      }),
+      createPokOrderForCustomer(db, adapter, {
+        customerId: c1.customer.id,
+        customerCode: c1.customerCode,
+        customerEmail: c1.user.email,
+        productId: prod1,
+        idempotencyKey: idemKey,
+      }),
+    ]);
+    expect(o1.orderId).toBe(o2.orderId);
+    expect(await db.select().from(orders)).toHaveLength(1);
+
+    // 2) Aynı anahtar farklı kullanıcı tarafından kullanılırsa reddedilir
+    await expect(
+      createPokOrderForCustomer(db, adapter, {
+        customerId: c2.customer.id,
+        customerCode: c2.customerCode,
+        customerEmail: c2.user.email,
+        productId: prod1,
+        idempotencyKey: idemKey,
+      }),
+    ).rejects.toThrow("farklı bir hesap veya paket");
+
+    // 3) Aynı anahtar aynı kullanıcı tarafından farklı ürünle gönderilirse reddedilir
+    await expect(
+      createPokOrderForCustomer(db, adapter, {
+        customerId: c1.customer.id,
+        customerCode: c1.customerCode,
+        customerEmail: c1.user.email,
+        productId: prod2,
+        idempotencyKey: idemKey,
+      }),
+    ).rejects.toThrow("farklı bir hesap veya paket");
+
+    // 4) Manuel eşleştirme ortasında atomik hata oluşursa sipariş paid olmaz ve hak tanımlanmaz
+    const mockShopier: IShopierApiClient = {
+      isConfigured: () => true,
+      async listOrders() {
+        return [];
+      },
+      async fetchRefundById() {
+        return null;
+      },
+      async checkConnectionReadOnly() {
+        return {
+          configured: true,
+          ok: true,
+          ordersStatus: 200,
+          webhooksStatus: 200,
+          productsStatus: 200,
+          webhookCount: 0,
+          message: "OK",
+        };
+      },
+      async fetchOrderById(id: string) {
+        if (id !== "SHP-FAULT-1") return null;
+        return {
+          id: "SHP-FAULT-1",
+          paymentStatus: "paid",
+          status: "unfulfilled",
+          currency: "TRY",
+          totals: { total: "1000.00" },
+          note: `Sipariş ${o1.orderCode}`,
+          shippingInfo: { email: c1.user.email },
+          lineItems: [{ productId: "IDEM-1", title: "Idem Paket 1", quantity: 1 }],
+        };
+      },
+    };
+
+    await expect(
+      adminVerifyAndLinkOrderManual(db, {
+        targetPokOrderId: o1.orderId,
+        shopierOrderId: "SHP-FAULT-1",
+        evidenceRef: "EVIDENCE-001",
+        reason: "Hata enjeksiyonu testi",
+        actorUserId: adminId,
+        actorRole: "admin",
+        apiClient: mockShopier,
+        atomicOptions: { injectFailureAtStep: 1 },
+      }),
+    ).rejects.toThrow("Enjekte edilen atomik işlem hatası");
+
+    const [ordAfterFault] = await db.select().from(orders).where(eq(orders.id, o1.orderId));
+    expect(ordAfterFault?.status).toBe("pending_payment");
+    expect(await db.select().from(payments)).toHaveLength(0);
+    expect(await db.select().from(supportEntitlements)).toHaveLength(0);
+
+    // 5) Gerçek başarı sonrası tekrar çağrılırsa ikinci hak oluşmaz
+    await adminVerifyAndLinkOrderManual(db, {
+      targetPokOrderId: o1.orderId,
+      shopierOrderId: "SHP-FAULT-1",
+      evidenceRef: "EVIDENCE-001",
+      reason: "Doğrulanmış eşleştirme",
+      actorUserId: adminId,
+      actorRole: "admin",
+      apiClient: mockShopier,
+    });
+    expect(await db.select().from(supportEntitlements)).toHaveLength(1);
+
+    // 6) PAT tanımlı değilken salt-okunur bağlantı kontrolü güvenli şekilde configured=false döner
+    const prevPat = process.env.SHOPIER_PAT;
+    delete process.env.SHOPIER_PAT;
+    try {
+      const conn = await getShopierApiClient().checkConnectionReadOnly();
+      expect(conn.configured).toBe(false);
+      expect(conn.ok).toBe(false);
+    } finally {
+      if (prevPat !== undefined) process.env.SHOPIER_PAT = prevPat;
+    }
+  });
 });

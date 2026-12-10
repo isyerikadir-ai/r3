@@ -56,11 +56,22 @@ export interface ShopierRefundRecord {
   note?: string | null;
 }
 
+export interface ShopierConnectionCheckResult {
+  configured: boolean;
+  ok: boolean;
+  ordersStatus: number | null;
+  webhooksStatus: number | null;
+  productsStatus: number | null;
+  webhookCount: number;
+  message: string;
+}
+
 export interface IShopierApiClient {
   isConfigured(): boolean;
   fetchOrderById(orderId: string): Promise<ShopierOrderRecord | null>;
   listOrders(params?: { limit?: number }): Promise<ShopierOrderRecord[]>;
   fetchRefundById(refundId: string): Promise<ShopierRefundRecord | null>;
+  checkConnectionReadOnly(): Promise<ShopierConnectionCheckResult>;
 }
 
 /**
@@ -219,6 +230,63 @@ class RestShopierApiClient implements IShopierApiClient {
 
   fetchRefundById(refundId: string): Promise<ShopierRefundRecord | null> {
     return this.requestJson<ShopierRefundRecord>(`/refunds/${encodeURIComponent(refundId)}`);
+  }
+
+  async checkConnectionReadOnly(): Promise<ShopierConnectionCheckResult> {
+    const pat = this.getPat();
+    if (!pat) {
+      return {
+        configured: false,
+        ok: false,
+        ordersStatus: null,
+        webhooksStatus: null,
+        productsStatus: null,
+        webhookCount: 0,
+        message: "SHOPIER_PAT tanımlı olmadığı için bağlantı kontrolü yapılamadı.",
+      };
+    }
+
+    const { apiBaseUrl } = getShopierConfig();
+    const probe = async (path: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      try {
+        const res = await fetch(`${apiBaseUrl}${path}`, {
+          method: "GET",
+          headers: { Accept: "application/json", Authorization: `Bearer ${pat}` },
+          signal: controller.signal,
+        });
+        let count = 0;
+        if (res.ok) {
+          const data = (await res.json()) as unknown;
+          if (Array.isArray(data)) count = data.length;
+        }
+        return { status: res.status, count };
+      } catch {
+        return { status: 0, count: 0 };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const [ordersRes, webhooksRes, productsRes] = await Promise.all([
+      probe("/orders?limit=1"),
+      probe("/webhooks"),
+      probe("/products?limit=1"),
+    ]);
+
+    const ok = ordersRes.status === 200 && webhooksRes.status === 200;
+    return {
+      configured: true,
+      ok,
+      ordersStatus: ordersRes.status,
+      webhooksStatus: webhooksRes.status,
+      productsStatus: productsRes.status,
+      webhookCount: webhooksRes.count,
+      message: ok
+        ? `Shopier REST API v1 salt-okunur bağlantısı doğrulandı (orders: ${ordersRes.status}, webhooks: ${webhooksRes.status}, kayıtlı webhook: ${webhooksRes.count}, products: ${productsRes.status}).`
+        : `Shopier API bağlantısı kısmi veya başarısız (orders: ${ordersRes.status}, webhooks: ${webhooksRes.status}, products: ${productsRes.status}).`,
+    };
   }
 }
 
