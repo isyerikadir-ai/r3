@@ -63,7 +63,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const linkableOrders = queue.orders.filter(
     (o) => o.status !== "paid" && o.status !== "cancelled" && o.status !== "refunded",
   );
-  const readyProducts = activeProducts.filter(
+  const configuredProducts = activeProducts.filter(
     (p) =>
       Boolean(p.shopierProductRef?.trim()) &&
       Boolean(sanitizeShopierCheckoutUrl(p.shopierCheckoutUrl)) &&
@@ -71,14 +71,32 @@ export async function loader({ request }: LoaderFunctionArgs) {
       p.priceKurus > 0,
   );
 
+  const packageChecklist = activeProducts.map((p) => {
+    const validCheckoutUrl = sanitizeShopierCheckoutUrl(p.shopierCheckoutUrl);
+    const hasProductRef = Boolean(p.shopierProductRef?.trim());
+    const hasValidPrice = p.priceKurus !== null && p.priceKurus > 0;
+    return {
+      id: p.id,
+      name: p.name,
+      slug: p.slug,
+      isActive: p.isActive,
+      shopierProductRef: p.shopierProductRef?.trim() || null,
+      shopierCheckoutUrl: validCheckoutUrl,
+      priceKurus: p.priceKurus,
+      currency: "TRY",
+      fieldsConfigured: hasProductRef && Boolean(validCheckoutUrl) && hasValidPrice,
+    };
+  });
+
   return {
     ...queue,
     linkableOrders,
     shopierConfig,
     packageReadiness: {
       activeCount: activeProducts.length,
-      readyCount: readyProducts.length,
+      configuredCount: configuredProducts.length,
     },
+    packageChecklist,
   };
 }
 
@@ -175,7 +193,7 @@ export async function action({ request }: ActionFunctionArgs) {
 }
 
 export default function YonetimShopierOdemeleriPage() {
-  const { orders, linkableOrders, webhooks, payments, shopierConfig, packageReadiness } =
+  const { orders, linkableOrders, webhooks, payments, shopierConfig, packageReadiness, packageChecklist } =
     useLoaderData<typeof loader>();
   const actionData = useActionData<{
     ok?: string;
@@ -250,7 +268,11 @@ export default function YonetimShopierOdemeleriPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
               <div className="text-[var(--color-text-muted)]">1. API Bağlantısı</div>
-              <div className="font-semibold mt-1">
+              <div
+                className={`font-semibold mt-1 ${
+                  actionData?.connectionStatus?.authOk ? "text-emerald-400" : "text-amber-300"
+                }`}
+              >
                 {actionData?.connectionStatus
                   ? actionData.connectionStatus.authOk
                     ? "Doğrulandı"
@@ -261,56 +283,134 @@ export default function YonetimShopierOdemeleriPage() {
               </div>
             </div>
             <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
-              <div className="text-[var(--color-text-muted)]">2. Ürün API İzni</div>
-              <div className="font-semibold mt-1">
+              <div className="text-[var(--color-text-muted)]">2. Sipariş Listesi Okuma</div>
+              <div
+                className={`font-semibold mt-1 ${
+                  actionData?.connectionStatus?.ordersListReady ? "text-emerald-400" : "text-amber-300"
+                }`}
+              >
+                {actionData?.connectionStatus
+                  ? actionData.connectionStatus.ordersListReady
+                    ? "Okunabiliyor (GET /orders 200)"
+                    : `Yetkisiz / Hatalı (${actionData.connectionStatus.ordersStatus ?? "-"})`
+                  : "Test Edilmedi"}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">3. Ürün API İzni</div>
+              <div
+                className={`font-semibold mt-1 ${
+                  actionData?.connectionStatus?.catalogApiReady ? "text-emerald-400" : "text-amber-300"
+                }`}
+              >
                 {actionData?.connectionStatus
                   ? actionData.connectionStatus.catalogApiReady
                     ? "Açık (200)"
-                    : `Kısıtlı (${actionData.connectionStatus.productsStatus ?? "-"})`
+                    : `Yok / Kısıtlı (${actionData.connectionStatus.productsStatus ?? "-"})`
                   : "Kontrol Edilmedi"}
               </div>
             </div>
             <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
-              <div className="text-[var(--color-text-muted)]">3. Paket Ürün Eşleştirmeleri</div>
-              <div className="font-semibold mt-1">
-                {packageReadiness.readyCount} / {packageReadiness.activeCount} Aktif Paket Hazır
-              </div>
-            </div>
-            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
-              <div className="text-[var(--color-text-muted)]">4. Checkout Yapılandırması</div>
-              <div className="font-semibold mt-1">
-                {packageReadiness.readyCount > 0
-                  ? "Aktif (shopier.com URL + ID)"
-                  : "Eksik (URL/ID Giriniz)"}
-              </div>
-            </div>
-            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
-              <div className="text-[var(--color-text-muted)]">5. Sipariş Doğrulama</div>
-              <div className="font-semibold mt-1">
-                {actionData?.connectionStatus
-                  ? actionData.connectionStatus.paymentVerificationReady
-                    ? "Hazır (GET /orders 200)"
-                    : "Yetkisiz / Hatalı"
-                  : shopierConfig.patConfigured
-                    ? "PAT Hazır"
-                    : "PAT Eksik"}
-              </div>
-            </div>
-            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
-              <div className="text-[var(--color-text-muted)]">6. Webhook Yapılandırması</div>
-              <div className="font-semibold mt-1">
-                {shopierConfig.webhookTokenConfigured ? "Token Tanımlı" : "Henüz Yapılandırılmadı"}
-                {actionData?.connectionStatus
-                  ? ` (Kayıt: ${actionData.connectionStatus.webhookCount})`
-                  : ""}
-              </div>
-            </div>
-            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] sm:col-span-2">
-              <div className="text-[var(--color-text-muted)]">7. Gerçek Ödeme Testi</div>
+              <div className="text-[var(--color-text-muted)]">4. Paket Eşleştirmesi</div>
               <div className="font-semibold mt-1 text-amber-300">
-                Henüz Yapılmadı — Canlı HTTPS Adresi ve Doğrulanmış Sipariş Bekleniyor
+                {packageReadiness.configuredCount} / {packageReadiness.activeCount} Alan Girildi (Dış Kontrol Bekliyor)
               </div>
             </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">5. Checkout Bağlantısı</div>
+              <div className="font-semibold mt-1 text-amber-300">
+                {packageReadiness.configuredCount > 0
+                  ? "Yapılandırıldı — Canlı Checkout Testi Yapılmadı"
+                  : "Eksik (URL ve Ürün ID Giriniz)"}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">6. Tekil Sipariş Doğrulaması</div>
+              <div
+                className={`font-semibold mt-1 ${
+                  actionData?.connectionStatus?.paymentVerificationReady
+                    ? "text-emerald-400"
+                    : "text-amber-300"
+                }`}
+              >
+                {actionData?.connectionStatus
+                  ? actionData.connectionStatus.singleOrderVerificationStatus === "verified"
+                    ? "Doğrulandı (GET /orders/{id})"
+                    : actionData.connectionStatus.singleOrderVerificationStatus === "pending_no_real_order"
+                      ? "Bekliyor (Gerçek Sipariş Yok)"
+                      : "Doğrulanamadı"
+                  : "Bekliyor (Test Ediniz)"}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">7. Webhook Kurulumu</div>
+              <div className="font-semibold mt-1 text-amber-300">
+                {actionData?.connectionStatus &&
+                actionData.connectionStatus.webhookCount > 0 &&
+                shopierConfig.webhookTokenConfigured
+                  ? `Kayıtlı (${actionData.connectionStatus.webhookCount}) — Canlı Teslimat Bekliyor`
+                  : "Henüz Kurulmadı (Canlı HTTPS Bekleniyor)"}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">8. Canlı Ödeme Testi</div>
+              <div className="font-semibold mt-1 text-amber-300">
+                Yapılmadı — Gerçek Sipariş ve Not Aktarımı Doğrulanmadı
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-4 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--color-text)]">
+                Aktif Paket Shopier Ön Kontrol Listesi ({packageChecklist.length})
+              </div>
+              <span className="text-[11px] text-[var(--color-text-muted)]">
+                Products API 403 nedeniyle Shopier fiyatı, aktiflik, checkout erişimi ve ORD-... not aktarımı manuel/canlı test gerektirir.
+              </span>
+            </div>
+            {packageChecklist.length === 0 ? (
+              <p className="text-xs text-[var(--color-text-muted)]">Aktif paket bulunmuyor.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-[var(--color-border)] text-[var(--color-text-muted)]">
+                      <th className="py-2 pr-3">Paket</th>
+                      <th className="py-2 pr-3">Ürün ID</th>
+                      <th className="py-2 pr-3">Checkout URL</th>
+                      <th className="py-2 pr-3">POK Fiyatı</th>
+                      <th className="py-2 pr-3">Shopier Fiyat / Aktiflik</th>
+                      <th className="py-2">Checkout &amp; Not Aktarımı</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {packageChecklist.map((pkg) => (
+                      <tr key={pkg.id} className="border-b border-[var(--color-border)]/50">
+                        <td className="py-2 pr-3 font-medium">{pkg.name}</td>
+                        <td className="py-2 pr-3 font-mono">
+                          {pkg.shopierProductRef ?? <span className="text-amber-300">Eksik</span>}
+                        </td>
+                        <td className="py-2 pr-3 font-mono truncate max-w-[180px]">
+                          {pkg.shopierCheckoutUrl ?? <span className="text-amber-300">Eksik / Geçersiz</span>}
+                        </td>
+                        <td className="py-2 pr-3">
+                          {pkg.priceKurus ? `${formatCurrencyTry(pkg.priceKurus)} (${pkg.currency})` : "Belirsiz"}
+                        </td>
+                        <td className="py-2 pr-3 text-amber-300">
+                          Manuel Kontrol Gerekli (Products API 403)
+                        </td>
+                        <td className="py-2 text-amber-300">
+                          {pkg.fieldsConfigured
+                            ? "Alanlar Girildi · Canlı Test Bekliyor"
+                            : "Eksik Yapılandırma"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           {actionData?.connectionStatus && (

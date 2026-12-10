@@ -62,11 +62,20 @@ export interface ShopierEndpointProbe {
   errorCode: string | null;
 }
 
+export type SingleOrderVerificationStatus =
+  | "untested"
+  | "pending_no_real_order"
+  | "verified"
+  | "failed";
+
 export interface ShopierConnectionCheckResult {
   configured: boolean;
   authOk: boolean;
   ok: boolean;
   catalogApiReady: boolean;
+  ordersListReady: boolean;
+  singleOrderVerificationStatus: SingleOrderVerificationStatus;
+  singleOrderFieldsValid: boolean;
   paymentVerificationReady: boolean;
   webhookReadReady: boolean;
   ordersRead: ShopierEndpointProbe;
@@ -261,6 +270,9 @@ class RestShopierApiClient implements IShopierApiClient {
         authOk: false,
         ok: false,
         catalogApiReady: false,
+        ordersListReady: false,
+        singleOrderVerificationStatus: "untested",
+        singleOrderFieldsValid: false,
         paymentVerificationReady: false,
         webhookReadReady: false,
         ordersRead: { ok: false, status: null, errorCode: "PAT_MISSING" },
@@ -278,7 +290,9 @@ class RestShopierApiClient implements IShopierApiClient {
     }
 
     const { apiBaseUrl } = getShopierConfig();
-    const probe = async (path: string): Promise<ShopierEndpointProbe & { count: number }> => {
+    const probe = async (
+      path: string,
+    ): Promise<ShopierEndpointProbe & { count: number; firstOrderId: string | null }> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 3500);
       try {
@@ -288,12 +302,17 @@ class RestShopierApiClient implements IShopierApiClient {
           signal: controller.signal,
         });
         let count = 0;
+        let firstOrderId: string | null = null;
         let errorCode: string | null = null;
         const rawText = await res.text();
         try {
           const data = JSON.parse(rawText) as unknown;
           if (res.ok && Array.isArray(data)) {
             count = data.length;
+            const first = data[0] as Record<string, unknown> | undefined;
+            if (first && (typeof first.id === "string" || typeof first.id === "number")) {
+              firstOrderId = String(first.id);
+            }
           } else if (!res.ok && data && typeof data === "object" && !Array.isArray(data)) {
             const errField = (data as Record<string, unknown>).error;
             if (typeof errField === "string" && /^[a-zA-Z0-9_-]{2,40}$/.test(errField)) {
@@ -306,9 +325,9 @@ class RestShopierApiClient implements IShopierApiClient {
         if (!res.ok && !errorCode) {
           errorCode = `HTTP_${res.status}`;
         }
-        return { ok: res.status === 200, status: res.status, errorCode, count };
+        return { ok: res.status === 200, status: res.status, errorCode, count, firstOrderId };
       } catch {
-        return { ok: false, status: 0, errorCode: "NETWORK_OR_TIMEOUT", count: 0 };
+        return { ok: false, status: 0, errorCode: "NETWORK_OR_TIMEOUT", count: 0, firstOrderId: null };
       } finally {
         clearTimeout(timer);
       }
@@ -323,8 +342,39 @@ class RestShopierApiClient implements IShopierApiClient {
       probe("/shop/owner"),
     ]);
 
+    // Tekil sipariş okuma doğrulaması: gerçek sipariş varsa GET /orders/{id} ile ödeme alanları doğrulanır;
+    // gerçek sipariş yoksa sahte ID üretilmez, durum "pending_no_real_order" olarak kalır.
+    let singleOrderVerificationStatus: SingleOrderVerificationStatus = "untested";
+    let singleOrderFieldsValid = false;
+    if (ordersRes.ok) {
+      if (!ordersRes.firstOrderId) {
+        singleOrderVerificationStatus = "pending_no_real_order";
+      } else {
+        try {
+          const single = await this.fetchOrderById(ordersRes.firstOrderId);
+          const hasRequiredFields = Boolean(
+            single &&
+              typeof single.paymentStatus === "string" &&
+              typeof single.currency === "string" &&
+              single.totals &&
+              typeof single.totals.total === "string" &&
+              Array.isArray(single.lineItems),
+          );
+          singleOrderFieldsValid = hasRequiredFields;
+          singleOrderVerificationStatus = hasRequiredFields ? "verified" : "failed";
+        } catch {
+          singleOrderVerificationStatus = "failed";
+        }
+      }
+    } else if (ordersRes.status !== null) {
+      singleOrderVerificationStatus = "failed";
+    }
+
     const authOk =
       ordersRes.ok || webhooksRes.ok || productsRes.ok || shopOwnerRes.ok;
+    const ordersListReady = authOk && ordersRes.ok;
+    const paymentVerificationReady =
+      ordersListReady && singleOrderVerificationStatus === "verified" && singleOrderFieldsValid;
     const fullyReady =
       authOk && ordersRes.ok && webhooksRes.ok && productsRes.ok && shopOwnerRes.ok;
 
@@ -342,7 +392,10 @@ class RestShopierApiClient implements IShopierApiClient {
       authOk,
       ok: fullyReady,
       catalogApiReady: productsRes.ok,
-      paymentVerificationReady: authOk && ordersRes.ok,
+      ordersListReady,
+      singleOrderVerificationStatus,
+      singleOrderFieldsValid,
+      paymentVerificationReady,
       webhookReadReady: authOk && webhooksRes.ok,
       ordersRead: { ok: ordersRes.ok, status: ordersRes.status, errorCode: ordersRes.errorCode },
       webhooksRead: webhooksRes,

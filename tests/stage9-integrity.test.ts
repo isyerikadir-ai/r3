@@ -596,6 +596,9 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
           authOk: true,
           ok: true,
           catalogApiReady: true,
+          ordersListReady: true,
+          singleOrderVerificationStatus: "verified" as const,
+          singleOrderFieldsValid: true,
           paymentVerificationReady: true,
           webhookReadReady: true,
           ordersRead: { ok: true, status: 200, errorCode: null },
@@ -1198,6 +1201,9 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
           authOk: true,
           ok: true,
           catalogApiReady: true,
+          ordersListReady: true,
+          singleOrderVerificationStatus: "verified" as const,
+          singleOrderFieldsValid: true,
           paymentVerificationReady: true,
           webhookReadReady: true,
           ordersRead: { ok: true, status: 200, errorCode: null },
@@ -1324,7 +1330,11 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
       expect(partialRes.authOk).toBe(true);
       expect(partialRes.ok).toBe(false);
       expect(partialRes.catalogApiReady).toBe(false);
-      expect(partialRes.paymentVerificationReady).toBe(true);
+      expect(partialRes.ordersListReady).toBe(true);
+      // Gerçek sipariş yokken tekil sipariş doğrulaması beklemede kalır; sahte ID üretilmez!
+      expect(partialRes.singleOrderVerificationStatus).toBe("pending_no_real_order");
+      expect(partialRes.singleOrderFieldsValid).toBe(false);
+      expect(partialRes.paymentVerificationReady).toBe(false);
       expect(partialRes.webhookReadReady).toBe(true);
       expect(partialRes.ordersRead.ok).toBe(true);
       expect(partialRes.webhooksRead.ok).toBe(true);
@@ -1348,6 +1358,52 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
       const fullRes = await getShopierApiClient().checkConnectionReadOnly();
       expect(fullRes.ok).toBe(true);
       expect(fullRes.authOk).toBe(true);
+      expect(fullRes.ordersListReady).toBe(true);
+      expect(fullRes.singleOrderVerificationStatus).toBe("pending_no_real_order");
+      expect(fullRes.paymentVerificationReady).toBe(false);
+
+      // C2) Gerçek sipariş ID'si varsa GET /orders/{id} okunup paymentVerificationReady=true olur
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (urlStr.includes("/orders/ord-real-99")) {
+          return new Response(
+            JSON.stringify({
+              id: "ord-real-99",
+              paymentStatus: "paid",
+              status: "unfulfilled",
+              currency: "TRY",
+              totals: { total: "1500.00" },
+              lineItems: [{ productId: "12345" }],
+            }),
+            { status: 200 },
+          );
+        }
+        if (urlStr.includes("/orders")) return new Response(JSON.stringify([{ id: "ord-real-99" }]), { status: 200 });
+        if (urlStr.includes("/products")) return new Response(JSON.stringify({ error: "forbidden" }), { status: 403 });
+        if (urlStr.includes("/webhooks")) return new Response("[]", { status: 200 });
+        if (urlStr.includes("/shop/owner")) return new Response(JSON.stringify({ id: 1 }), { status: 200 });
+        return new Response("{}", { status: 404 });
+      }) as typeof fetch;
+
+      const singleOrderVerifiedRes = await getShopierApiClient().checkConnectionReadOnly();
+      expect(singleOrderVerifiedRes.ordersListReady).toBe(true);
+      expect(singleOrderVerifiedRes.catalogApiReady).toBe(false);
+      expect(singleOrderVerifiedRes.singleOrderVerificationStatus).toBe("verified");
+      expect(singleOrderVerifiedRes.singleOrderFieldsValid).toBe(true);
+      expect(singleOrderVerifiedRes.paymentVerificationReady).toBe(true);
+
+      // C3) Sipariş notu referans ayıklama: eksik, geçersiz veya birden fazla ORD-... asla otomatik eşleşmez
+      const { extractPokOrderCodeFromNote } = await import("../app/server/services/shopier");
+      expect(extractPokOrderCodeFromNote(null)).toEqual({ code: null, ambiguous: false });
+      expect(extractPokOrderCodeFromNote("ORD-2026-12")).toEqual({ code: null, ambiguous: false });
+      expect(extractPokOrderCodeFromNote("ORD-2026-000001 ve ORD-2026-000002")).toEqual({
+        code: null,
+        ambiguous: true,
+      });
+      expect(extractPokOrderCodeFromNote("Sipariş notu: ord-2026-000001")).toEqual({
+        code: "ORD-2026-000001",
+        ambiguous: false,
+      });
 
       // D) shopierProductRef eksik olan pakette sipariş başlatılamaz & non-Shopier URL reddedilir
       expect(sanitizeShopierCheckoutUrl("https://evil.example.com/pay")).toBeNull();
