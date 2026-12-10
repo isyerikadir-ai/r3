@@ -101,7 +101,35 @@ describe("POK Siyah-Sarı Tasarım Sistemi ve Ortak Bileşenler", () => {
             </ToastProvider>
           ),
           loader: () => ({
-            dbProducts: [],
+            categories: [
+              { id: "cat-support-monthly", slug: "support_monthly", name: "Aylık Teknik Destek" },
+            ],
+            dbProducts: [
+              {
+                id: "prod-destek-120",
+                slug: "aylik-uzaktan-destek-120",
+                name: "Aylık Uzaktan Teknik Destek (120 Dakika)",
+                description: "Aylık 120 dakika AnyDesk ve teknik destek.",
+                detailedDescription: null,
+                categorySlug: "support_monthly",
+                categoryName: "Aylık Teknik Destek",
+                priceKurus: null,
+                discountedPriceKurus: null,
+                currency: "TRY",
+                vatDisplayMode: "excluded_note",
+                pageLimit: null,
+                revisionLimit: null,
+                supportMinutes: 120,
+                extraMinutesAmount: null,
+                iconName: "Headphones",
+                isFeatured: true,
+                catalogStatus: "pending_config",
+                hasCheckoutUrl: false,
+                includedFeatures: ["120 dakika AnyDesk desteği"],
+                excludedFeatures: ["Donanım tamiri"],
+              },
+            ],
+            orderKeys: {},
             preselectedSlug: null,
             isAuthenticated: false,
           }),
@@ -115,8 +143,8 @@ describe("POK Siyah-Sarı Tasarım Sistemi ve Ortak Bileşenler", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Blog" }));
     expect(screen.getByText(/Teknik Yayın & Bilgi Merkezi Blog Konsepti/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "Ek Destek Hizmetleri" }));
-    expect(screen.getByText(/Ek Uzaktan Destek \(30 Dakika\)/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "Aylık Teknik Destek" }));
+    expect(screen.getByText(/Aylık Uzaktan Teknik Destek \(120 Dakika\)/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /AnyDesk ile nasıl destek alırım\?/i }));
     expect(screen.getByText(/Müşteri onayı olmadan bağlantı kurulmaz/i)).toBeInTheDocument();

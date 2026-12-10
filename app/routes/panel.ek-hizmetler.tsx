@@ -112,7 +112,9 @@ export default function PanelEkHizmetlerPage() {
                   <div className="flex items-center justify-between gap-2">
                     <Badge variant="brand">{pkg.category?.name ?? "Hizmet"}</Badge>
                     <span className="font-bold text-[var(--color-primary)]">
-                      {formatCurrencyTry(pkg.priceKurus)}
+                      {pkg.priceKurus !== null && pkg.priceKurus > 0
+                        ? formatCurrencyTry(pkg.priceKurus)
+                        : "Fiyatlandırma hazırlanıyor"}
                     </span>
                   </div>
                   <div>

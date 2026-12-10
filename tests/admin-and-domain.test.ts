@@ -658,7 +658,7 @@ describe("POK Aşama 4 — Yönetici Paneli, RBAC, Domain DB & Migration Testler
     const metrics = await getAdminDashboardMetrics(db);
     expect(metrics.totalProjects).toBe(1);
     expect(metrics.inProgressProjects).toBe(1);
-    expect(metrics.activeServicePackages).toBe(2);
+    expect(metrics.activeServicePackages).toBe(6);
 
     const logs = await listAuditLogs(db, { limit: 50 });
     const actions = logs.map((l) => l.action);

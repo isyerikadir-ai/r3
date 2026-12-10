@@ -317,45 +317,45 @@ export default function YonetimShopierOdemeleriPage() {
               </div>
             </div>
             <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
-              <div className="text-[var(--color-text-muted)]">5. Checkout Bağlantısı</div>
+              <div className="text-[var(--color-text-muted)]">5. Tekil Sipariş Endpoint&apos;i</div>
               <div className="font-semibold mt-1 text-amber-300">
-                {packageReadiness.configuredCount > 0
-                  ? "Yapılandırıldı — Canlı Checkout Testi Yapılmadı"
-                  : "Eksik (URL ve Ürün ID Giriniz)"}
-              </div>
-            </div>
-            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
-              <div className="text-[var(--color-text-muted)]">6. Tekil Sipariş Doğrulaması</div>
-              <div
-                className={`font-semibold mt-1 ${
-                  actionData?.connectionStatus?.paymentVerificationReady
-                    ? "text-emerald-400"
-                    : "text-amber-300"
-                }`}
-              >
                 {actionData?.connectionStatus
-                  ? actionData.connectionStatus.singleOrderVerificationStatus === "verified"
-                    ? "Doğrulandı (GET /orders/{id})"
-                    : actionData.connectionStatus.singleOrderVerificationStatus === "pending_no_real_order"
-                      ? "Bekliyor (Gerçek Sipariş Yok)"
-                      : "Doğrulanamadı"
+                  ? actionData.connectionStatus.singleOrderEndpointReady
+                    ? "Erişildi (Gerçek POK Test Siparişi)"
+                    : "Bekliyor (Gerçek POK Test Siparişi Yok)"
                   : "Bekliyor (Test Ediniz)"}
               </div>
             </div>
             <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
-              <div className="text-[var(--color-text-muted)]">7. Webhook Kurulumu</div>
+              <div className="text-[var(--color-text-muted)]">6. POK Sipariş Eşleştirmesi</div>
+              <div className="font-semibold mt-1 text-amber-300">
+                {actionData?.connectionStatus?.pokOrderMatchingVerified
+                  ? "Doğrulandı"
+                  : "Yapılmadı (ORD-... Not Aktarımı Bekliyor)"}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">7. Canlı Checkout Testi</div>
+              <div className="font-semibold mt-1 text-amber-300">
+                {packageReadiness.configuredCount > 0
+                  ? "Yapılmadı (URL/ID Girildi, Canlı Test Bekliyor)"
+                  : "Yapılmadı (URL/ID Eksik)"}
+              </div>
+            </div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+              <div className="text-[var(--color-text-muted)]">8. Webhook Kurulumu</div>
               <div className="font-semibold mt-1 text-amber-300">
                 {actionData?.connectionStatus &&
                 actionData.connectionStatus.webhookCount > 0 &&
                 shopierConfig.webhookTokenConfigured
                   ? `Kayıtlı (${actionData.connectionStatus.webhookCount}) — Canlı Teslimat Bekliyor`
-                  : "Henüz Kurulmadı (Canlı HTTPS Bekleniyor)"}
+                  : "Kurulmadı (Canlı HTTPS Bekleniyor)"}
               </div>
             </div>
-            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
-              <div className="text-[var(--color-text-muted)]">8. Canlı Ödeme Testi</div>
+            <div className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-elevated)] sm:col-span-2 lg:col-span-4">
+              <div className="text-[var(--color-text-muted)]">9. Gerçek Ödeme Doğrulaması</div>
               <div className="font-semibold mt-1 text-amber-300">
-                Yapılmadı — Gerçek Sipariş ve Not Aktarımı Doğrulanmadı
+                Doğrulanmadı — Teknik API erişimi ödeme sisteminin canlıda çalıştığı anlamına gelmez; gerçek POK siparişi ile uçtan uca test gereklidir.
               </div>
             </div>
           </div>

@@ -112,3 +112,17 @@ Shopier Satıcı Hesabında Yapılacak Ayarlar (Canlıya Geçiş Öncesi):
    - Örnek istek gövdesi: `{ "event": "order.created", "url": "https://pok.com.tr/api/webhooks/shopier" }`
    - İlk başarılı `POST /v1/webhooks` yanıtında dönen **`token`** değeri sonraki `GET /webhooks` listelemelerinde gizlenebileceği için **yalnızca** `SHOPIER_WEBHOOK_TOKEN` (Workers Secret / `.env.local`) içine kaydedilir.
    - **Durum:** Canlı HTTPS uç noktası henüz deploy edilmediği için webhook aboneliği henüz oluşturulmamıştır.
+
+---
+
+## 6. Checkout Modeli ve Teknik Değerlendirme
+
+1. **Mevcut Checkout Modeli (Dinamik Ödeme Oturumu Değildir):**
+   - POK, Shopier REST API üzerinden dinamik bir ödeme oturumu (checkout session) **oluşturmaz**.
+   - Bunun yerine satıcı Shopier mağazasında paket ürünlerini önceden tanımlar; müşteri POK'ta oluşturduğu `ORD-YYYY-XXXXXX` siparişinin ardından pakete ait sabit `shopierCheckoutUrl` (`https://www.shopier.com/...`) bağlantısına yönlendirilir.
+   - Ödeme sonrası Shopier REST API (`GET /v1/orders/{id}` + PAT) ile sipariş okunur ve sipariş notundaki benzersiz `ORD-YYYY-XXXXXX` kodu, tutar, para birimi (`TRY`) ve `lineItems[].productId` (`shopierProductRef`) doğrulanarak eşleştirilir.
+2. **Klasik API Key / API Secret Ödeme SDK Seçeneği Hakkında:**
+   - Shopier'in güncel resmî geliştirici dokümantasyonu (`developer.shopier.com`) **REST API v1 + PAT / OAuth2 + Webhook (`Shopier-Signature`)** mimarisini esas almaktadır.
+   - Eski/klasik `API Key + API Secret` tabanlı form POST / PHP SDK akışı ayrı ve eski nesil bir entegrasyon yaklaşımıdır; POK'un Workers/TypeScript mimarisinde mevcut **PAT + REST API v1** yapısı korunmuştur.
+3. **Sabit Fiyatlı Paket Bağlantısı Modelinin Yeterliliği:**
+   - POK hizmet paketleri sabit fiyatlı (`priceKurus`) tanımlandığı için önceden oluşturulan Shopier ürün bağlantıları teknik olarak yeterlidir. Ancak **iki kritik koşula** bağlıdır: (a) Yönetici panelindeki `TRY` fiyatı ile Shopier mağazasındaki ürün fiyatının aynı tutulması ve (b) gerçek bir test siparişiyle `ORD-YYYY-XXXXXX` sipariş notu aktarımının uçtan uca doğrulanması.

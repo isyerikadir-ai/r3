@@ -59,24 +59,43 @@ export async function action({ request }: ActionFunctionArgs) {
     return { error: "Fiyat alanı geçerli bir TL tutarı olmalıdır (örn: 9500 veya 9500.50)." };
   }
 
+  const rawDiscounted = String(formData.get("discountedPriceTl") ?? "").trim();
+  const parsedDiscounted = parsePriceKurus(rawDiscounted);
+  if (rawDiscounted && parsedDiscounted === null) {
+    return { error: "İndirimli fiyat alanı geçerli bir TL tutarı olmalıdır." };
+  }
+  if (parsedDiscounted !== null && (parsedPrice === null || parsedDiscounted >= parsedPrice)) {
+    return { error: "İndirimli fiyat normal fiyattan düşük olmalıdır." };
+  }
+
   const rawCheckoutUrl = String(formData.get("shopierCheckoutUrl") ?? "").trim();
   const validCheckoutUrl = rawCheckoutUrl ? sanitizeShopierCheckoutUrl(rawCheckoutUrl) : null;
   if (rawCheckoutUrl && !validCheckoutUrl) {
     return { error: "Shopier ürün bağlantısı geçerli bir https:// URL'si olmalıdır." };
   }
 
+  const rawStatus = String(formData.get("catalogStatus") || "pending_config");
+  const catalogStatus: "draft" | "pending_config" | "active" =
+    rawStatus === "draft" || rawStatus === "active" ? rawStatus : "pending_config";
+
   const input = {
     categoryId: String(formData.get("categoryId") || ""),
     slug: String(formData.get("slug") || ""),
     name: String(formData.get("name") || ""),
     description: String(formData.get("description") || ""),
+    detailedDescription: String(formData.get("detailedDescription") || "").trim() || null,
     priceKurus: parsedPrice,
+    discountedPriceKurus: parsedDiscounted,
     currency: String(formData.get("currency") || "TRY"),
     vatDisplayMode: String(formData.get("vatDisplayMode") || "excluded_note"),
     revisionLimit: parseOptionalInt(formData.get("revisionLimit")),
     pageLimit: parseOptionalInt(formData.get("pageLimit")),
     supportMinutes: parseOptionalInt(formData.get("supportMinutes")),
     extraMinutesAmount: parseOptionalInt(formData.get("extraMinutesAmount")),
+    iconName: String(formData.get("iconName") || "").trim() || null,
+    sortOrder: parseOptionalInt(formData.get("sortOrder")) ?? 0,
+    isFeatured: formData.get("isFeatured") === "on",
+    catalogStatus,
     isActive: formData.get("isActive") === "on",
     shopierProductRef: String(formData.get("shopierProductRef") || ""),
     shopierCheckoutUrl: validCheckoutUrl,
@@ -143,7 +162,9 @@ export default function YonetimPaketlerPage() {
             />
             <Input id="np-name" name="name" label="Paket Adı" required placeholder="Örn: Kurumsal Web Paketi" />
             <Input id="np-slug" name="slug" label="Slug (Benzersiz)" required placeholder="kurumsal-web-paketi" />
-            <Input id="np-price" name="priceTl" label="Fiyat (TL, boş bırakılabilir)" placeholder="Örn: 4500" />
+            <Input id="np-price" name="priceTl" label="Fiyat (TL, boş bırakılabilir)" placeholder="Boş bırakılabilir" />
+            <Input id="np-dprice" name="discountedPriceTl" label="İndirimli Fiyat (TL, isteğe bağlı)" placeholder="Opsiyonel" />
+            <Input id="np-currency" name="currency" label="Para Birimi" defaultValue="TRY" />
             <Select
               id="np-vat"
               name="vatDisplayMode"
@@ -153,24 +174,40 @@ export default function YonetimPaketlerPage() {
                 { value: "included", label: "KDV Dahil" },
               ]}
             />
-            <Input id="np-shopier" name="shopierProductRef" label="Shopier Ürün ID" placeholder="Örn: 12345678" />
+            <Input id="np-shopier" name="shopierProductRef" label="Shopier Ürün ID" placeholder="Sonradan girilebilir" />
             <Input
               id="np-shopier-url"
               name="shopierCheckoutUrl"
               label="Shopier Ödeme / Ürün URL'si (https://)"
               placeholder="https://www.shopier.com/..."
             />
+            <Input id="np-icon" name="iconName" label="İkon Adı" placeholder="Globe, Layout, Settings, Headphones" />
+            <Input id="np-sort" name="sortOrder" type="number" label="Sıralama" defaultValue="0" />
+            <Select
+              id="np-status"
+              name="catalogStatus"
+              label="Katalog Durumu"
+              options={[
+                { value: "pending_config", label: "Yapılandırma Bekliyor" },
+                { value: "draft", label: "Taslak" },
+                { value: "active", label: "Satışa Hazır (Fiyat + Shopier Gerekli)" },
+              ]}
+            />
             <Input id="np-rev" name="revisionLimit" type="number" label="Revizyon Sayısı" />
             <Input id="np-page" name="pageLimit" type="number" label="Sayfa Limiti" />
             <Input id="np-min" name="supportMinutes" type="number" label="Aylık Destek Dakikası" />
             <Input id="np-extra" name="extraMinutesAmount" type="number" label="Ek Hizmet Dakikası" />
             <div className="sm:col-span-2 lg:col-span-3">
-              <Textarea id="np-desc" name="description" label="Açıklama" required placeholder="Paket kapsam özeti" />
+              <Textarea id="np-desc" name="description" label="Kısa Açıklama" required placeholder="Paket kısa özeti" />
             </div>
-            <Textarea id="np-inc" name="includedFeatures" label="Dahil Edilenler (Satır satır)" />
-            <Textarea id="np-exc" name="excludedFeatures" label="Hariç Tutulanlar (Satır satır)" />
+            <div className="sm:col-span-2 lg:col-span-3">
+              <Textarea id="np-ddesc" name="detailedDescription" label="Ayrıntılı Açıklama" placeholder="Paket kapsamı ve teslimat detayları" />
+            </div>
+            <Textarea id="np-inc" name="includedFeatures" label="Hizmet Kapsamı / Dahil Edilenler (Satır satır)" />
+            <Textarea id="np-exc" name="excludedFeatures" label="Kapsam Dışı İşler / Hariç Tutulanlar (Satır satır)" />
             <div className="flex flex-col justify-between gap-3">
-              <Checkbox id="np-act" name="isActive" defaultChecked label="Paket yayında (Aktif)" />
+              <Checkbox id="np-feat" name="isFeatured" label="Öne Çıkan Paket" />
+              <Checkbox id="np-act" name="isActive" defaultChecked label="Katalogda Görünür (Aktif)" />
               <Button type="submit" loading={isSubmitting}>
                 Paketi Oluştur
               </Button>
@@ -189,8 +226,33 @@ export default function YonetimPaketlerPage() {
             columns={[
               { key: "name", header: "Paket", render: (r) => <span className="font-semibold">{r.name}</span> },
               { key: "cat", header: "Kategori", render: (r) => r.category?.name ?? "—" },
-              { key: "price", header: "Fiyat", render: (r) => formatCurrencyTry(r.priceKurus) },
-              { key: "st", header: "Durum", render: (r) => <Badge variant={r.isActive ? "success" : "neutral"}>{r.isActive ? "Aktif" : "Pasif"}</Badge> },
+              {
+                key: "price",
+                header: "Fiyat",
+                render: (r) =>
+                  r.priceKurus !== null ? formatCurrencyTry(r.priceKurus) : "Fiyatlandırma hazırlanıyor",
+              },
+              {
+                key: "st",
+                header: "Durum",
+                render: (r) => (
+                  <Badge
+                    variant={
+                      r.catalogStatus === "active" && r.isActive
+                        ? "success"
+                        : r.catalogStatus === "draft"
+                          ? "neutral"
+                          : "warning"
+                    }
+                  >
+                    {r.catalogStatus === "active" && r.isActive
+                      ? "Satışa Hazır"
+                      : r.catalogStatus === "draft"
+                        ? "Taslak"
+                        : "Yapılandırma Bekliyor"}
+                  </Badge>
+                ),
+              },
               { key: "upd", header: "Güncelleme", render: (r) => formatDateTimeIstanbul(new Date(r.updatedAt).toISOString()) },
               {
                 key: "edit",
@@ -222,9 +284,18 @@ export default function YonetimPaketlerPage() {
             <Input
               id="ed-price"
               name="priceTl"
-              label="Yeni Fiyat (TL)"
+              label="Yeni Fiyat (TL, boş bırakılabilir)"
               defaultValue={editing.priceKurus !== null ? String(editing.priceKurus / 100) : ""}
             />
+            <Input
+              id="ed-dprice"
+              name="discountedPriceTl"
+              label="İndirimli Fiyat (TL, isteğe bağlı)"
+              defaultValue={
+                editing.discountedPriceKurus !== null ? String(editing.discountedPriceKurus / 100) : ""
+              }
+            />
+            <Input id="ed-currency" name="currency" label="Para Birimi" defaultValue={editing.currency} />
             <Input
               id="ed-shopier"
               name="shopierProductRef"
@@ -237,20 +308,40 @@ export default function YonetimPaketlerPage() {
               label="Shopier Ödeme / Ürün URL'si (https://)"
               defaultValue={editing.shopierCheckoutUrl ?? ""}
             />
-            <Textarea id="ed-desc" name="description" label="Açıklama" defaultValue={editing.description} required />
+            <Input id="ed-icon" name="iconName" label="İkon Adı" defaultValue={editing.iconName ?? ""} />
+            <Input id="ed-sort" name="sortOrder" type="number" label="Sıralama" defaultValue={String(editing.sortOrder)} />
+            <Select
+              id="ed-status"
+              name="catalogStatus"
+              label="Katalog Durumu"
+              defaultValue={editing.catalogStatus}
+              options={[
+                { value: "pending_config", label: "Yapılandırma Bekliyor" },
+                { value: "draft", label: "Taslak" },
+                { value: "active", label: "Satışa Hazır (Fiyat + Shopier Gerekli)" },
+              ]}
+            />
+            <Textarea id="ed-desc" name="description" label="Kısa Açıklama" defaultValue={editing.description} required />
+            <Textarea
+              id="ed-ddesc"
+              name="detailedDescription"
+              label="Ayrıntılı Açıklama"
+              defaultValue={editing.detailedDescription ?? ""}
+            />
             <Textarea
               id="ed-inc"
               name="includedFeatures"
-              label="Dahil Edilenler"
+              label="Hizmet Kapsamı / Dahil Edilenler"
               defaultValue={editing.includedFeatures.join("\n")}
             />
             <Textarea
               id="ed-exc"
               name="excludedFeatures"
-              label="Hariç Tutulanlar"
+              label="Kapsam Dışı İşler / Hariç Tutulanlar"
               defaultValue={editing.excludedFeatures.join("\n")}
             />
-            <Checkbox id="ed-act" name="isActive" defaultChecked={editing.isActive} label="Paket Aktif" />
+            <Checkbox id="ed-feat" name="isFeatured" defaultChecked={editing.isFeatured} label="Öne Çıkan Paket" />
+            <Checkbox id="ed-act" name="isActive" defaultChecked={editing.isActive} label="Katalogda Görünür (Aktif)" />
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="ghost" onClick={() => setEditing(null)}>
                 İptal

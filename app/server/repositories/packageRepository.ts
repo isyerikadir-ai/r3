@@ -15,18 +15,32 @@ export interface UpsertServiceProductInput {
   slug: string;
   name: string;
   description: string;
+  detailedDescription?: string | null;
   priceKurus: number | null;
+  discountedPriceKurus?: number | null;
   currency?: string;
   vatDisplayMode: string;
   revisionLimit: number | null;
   pageLimit: number | null;
   supportMinutes: number | null;
   extraMinutesAmount: number | null;
+  iconName?: string | null;
+  sortOrder?: number;
+  isFeatured?: boolean;
+  catalogStatus?: "draft" | "pending_config" | "active";
   isActive: boolean;
   shopierProductRef?: string | null;
   shopierCheckoutUrl?: string | null;
   includedFeatures: string[];
   excludedFeatures: string[];
+}
+
+function resolveCatalogStatus(input: UpsertServiceProductInput): "draft" | "pending_config" | "active" {
+  if (input.catalogStatus === "draft") return "draft";
+  const hasPrice = input.priceKurus !== null && Number.isInteger(input.priceKurus) && input.priceKurus > 0;
+  const hasShopier = Boolean(input.shopierProductRef?.trim()) && Boolean(input.shopierCheckoutUrl?.trim());
+  if (!hasPrice || !hasShopier) return "pending_config";
+  return input.catalogStatus === "active" ? "active" : "pending_config";
 }
 
 export async function listServiceCategories(db: AppDatabase) {
@@ -98,19 +112,26 @@ export async function createServiceProduct(
   const productId = randomUUID();
   const now = new Date();
 
+  const catalogStatus = resolveCatalogStatus(input);
   await db.insert(serviceProducts).values({
     id: productId,
     categoryId: input.categoryId,
     slug: input.slug.trim().toLowerCase(),
     name: input.name.trim(),
     description: input.description.trim(),
+    detailedDescription: input.detailedDescription?.trim() || null,
     priceKurus: input.priceKurus,
+    discountedPriceKurus: input.discountedPriceKurus ?? null,
     currency: input.currency ?? "TRY",
     vatDisplayMode: input.vatDisplayMode,
     revisionLimit: input.revisionLimit,
     pageLimit: input.pageLimit,
     supportMinutes: input.supportMinutes,
     extraMinutesAmount: input.extraMinutesAmount,
+    iconName: input.iconName?.trim() || null,
+    sortOrder: input.sortOrder ?? 0,
+    isFeatured: input.isFeatured ?? false,
+    catalogStatus,
     isActive: input.isActive,
     shopierProductRef: input.shopierProductRef?.trim() || null,
     shopierCheckoutUrl: input.shopierCheckoutUrl?.trim() || null,
@@ -147,6 +168,7 @@ export async function updateServiceProduct(
     .limit(1);
   if (!prev) throw new Error("Paket bulunamadı.");
 
+  const catalogStatus = resolveCatalogStatus(input);
   await db
     .update(serviceProducts)
     .set({
@@ -154,13 +176,19 @@ export async function updateServiceProduct(
       slug: input.slug.trim().toLowerCase(),
       name: input.name.trim(),
       description: input.description.trim(),
+      detailedDescription: input.detailedDescription?.trim() || null,
       priceKurus: input.priceKurus,
+      discountedPriceKurus: input.discountedPriceKurus ?? null,
       currency: input.currency ?? "TRY",
       vatDisplayMode: input.vatDisplayMode,
       revisionLimit: input.revisionLimit,
       pageLimit: input.pageLimit,
       supportMinutes: input.supportMinutes,
       extraMinutesAmount: input.extraMinutesAmount,
+      iconName: input.iconName?.trim() || null,
+      sortOrder: input.sortOrder ?? prev.sortOrder,
+      isFeatured: input.isFeatured ?? prev.isFeatured,
+      catalogStatus,
       isActive: input.isActive,
       shopierProductRef: input.shopierProductRef?.trim() || null,
       shopierCheckoutUrl: input.shopierCheckoutUrl?.trim() || null,

@@ -226,13 +226,21 @@ export const serviceProducts = sqliteTable(
     slug: text("slug").notNull().unique(),
     name: text("name").notNull(),
     description: text("description").notNull(),
+    detailedDescription: text("detailed_description"),
     priceKurus: integer("price_kurus"),
+    discountedPriceKurus: integer("discounted_price_kurus"),
     currency: text("currency").notNull().default("TRY"),
     vatDisplayMode: text("vat_display_mode").notNull().default("excluded_note"),
     revisionLimit: integer("revision_limit"),
     pageLimit: integer("page_limit"),
     supportMinutes: integer("support_minutes"),
     extraMinutesAmount: integer("extra_minutes_amount"),
+    iconName: text("icon_name"),
+    isFeatured: integer("is_featured", { mode: "boolean" }).notNull().default(false),
+    catalogStatus: text("catalog_status")
+      .$type<"draft" | "pending_config" | "active">()
+      .notNull()
+      .default("pending_config"),
     isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
     shopierProductRef: text("shopier_product_ref"),
     shopierCheckoutUrl: text("shopier_checkout_url"),

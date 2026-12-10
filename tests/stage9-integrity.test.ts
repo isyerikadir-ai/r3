@@ -597,8 +597,10 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
           ok: true,
           catalogApiReady: true,
           ordersListReady: true,
+          singleOrderEndpointReady: true,
           singleOrderVerificationStatus: "verified" as const,
           singleOrderFieldsValid: true,
+          pokOrderMatchingVerified: true,
           paymentVerificationReady: true,
           webhookReadReady: true,
           ordersRead: { ok: true, status: 200, errorCode: null },
@@ -1202,8 +1204,10 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
           ok: true,
           catalogApiReady: true,
           ordersListReady: true,
+          singleOrderEndpointReady: true,
           singleOrderVerificationStatus: "verified" as const,
           singleOrderFieldsValid: true,
+          pokOrderMatchingVerified: true,
           paymentVerificationReady: true,
           webhookReadReady: true,
           ordersRead: { ok: true, status: 200, errorCode: null },
@@ -1362,37 +1366,114 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
       expect(fullRes.singleOrderVerificationStatus).toBe("pending_no_real_order");
       expect(fullRes.paymentVerificationReady).toBe(false);
 
-      // C2) Gerçek sipariş ID'si varsa GET /orders/{id} okunup paymentVerificationReady=true olur
+      // C2) Shopier'de ilgisiz bir sipariş bulunması rastgele GET /orders/{id} okumasına yol açmaz;
+      //     tekil sipariş ve POK eşleştirmesi yine beklemede kalır.
+      let fetchedSingleOrderPath = false;
       globalThis.fetch = (async (input: string | URL | Request) => {
         const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-        if (urlStr.includes("/orders/ord-real-99")) {
-          return new Response(
-            JSON.stringify({
-              id: "ord-real-99",
-              paymentStatus: "paid",
-              status: "unfulfilled",
-              currency: "TRY",
-              totals: { total: "1500.00" },
-              lineItems: [{ productId: "12345" }],
-            }),
-            { status: 200 },
-          );
+        if (urlStr.includes("/orders/ord-unrelated-99")) {
+          fetchedSingleOrderPath = true;
+          return new Response("{}", { status: 200 });
         }
-        if (urlStr.includes("/orders")) return new Response(JSON.stringify([{ id: "ord-real-99" }]), { status: 200 });
+        if (urlStr.includes("/orders")) return new Response(JSON.stringify([{ id: "ord-unrelated-99" }]), { status: 200 });
         if (urlStr.includes("/products")) return new Response(JSON.stringify({ error: "forbidden" }), { status: 403 });
         if (urlStr.includes("/webhooks")) return new Response("[]", { status: 200 });
         if (urlStr.includes("/shop/owner")) return new Response(JSON.stringify({ id: 1 }), { status: 200 });
         return new Response("{}", { status: 404 });
       }) as typeof fetch;
 
-      const singleOrderVerifiedRes = await getShopierApiClient().checkConnectionReadOnly();
-      expect(singleOrderVerifiedRes.ordersListReady).toBe(true);
-      expect(singleOrderVerifiedRes.catalogApiReady).toBe(false);
-      expect(singleOrderVerifiedRes.singleOrderVerificationStatus).toBe("verified");
-      expect(singleOrderVerifiedRes.singleOrderFieldsValid).toBe(true);
-      expect(singleOrderVerifiedRes.paymentVerificationReady).toBe(true);
+      const unrelatedRes = await getShopierApiClient().checkConnectionReadOnly();
+      expect(fetchedSingleOrderPath).toBe(false);
+      expect(unrelatedRes.ordersListReady).toBe(true);
+      expect(unrelatedRes.catalogApiReady).toBe(false);
+      expect(unrelatedRes.singleOrderEndpointReady).toBe(false);
+      expect(unrelatedRes.singleOrderVerificationStatus).toBe("pending_no_real_order");
+      expect(unrelatedRes.pokOrderMatchingVerified).toBe(false);
+      expect(unrelatedRes.paymentVerificationReady).toBe(false);
 
-      // C3) Sipariş notu referans ayıklama: eksik, geçersiz veya birden fazla ORD-... asla otomatik eşleşmez
+      // C3) validateShopierOrderResponse: eksik alan, yanlış ID, geçersiz durum, boş lineItems, sıfır tutar, yanlış para birimi reddedilir
+      const { validateShopierOrderResponse } = await import("../app/server/services/shopier");
+      expect(validateShopierOrderResponse(null, "100").valid).toBe(false);
+      expect(
+        validateShopierOrderResponse(
+          {
+            id: "999",
+            paymentStatus: "paid",
+            status: "unfulfilled",
+            currency: "TRY",
+            totals: { total: "100.00" },
+            lineItems: [{ productId: "p1", title: "Paket", quantity: 1 }],
+          },
+          "100",
+        ).valid,
+      ).toBe(false);
+      expect(
+        validateShopierOrderResponse(
+          {
+            id: "100",
+            paymentStatus: "weird_status",
+            status: "unfulfilled",
+            currency: "TRY",
+            totals: { total: "100.00" },
+            lineItems: [{ productId: "p1", title: "Paket", quantity: 1 }],
+          },
+          "100",
+        ).valid,
+      ).toBe(false);
+      expect(
+        validateShopierOrderResponse(
+          {
+            id: "100",
+            paymentStatus: "paid",
+            status: "unfulfilled",
+            currency: "TRY",
+            totals: { total: "100.00" },
+            lineItems: [],
+          },
+          "100",
+        ).valid,
+      ).toBe(false);
+      expect(
+        validateShopierOrderResponse(
+          {
+            id: "100",
+            paymentStatus: "paid",
+            status: "unfulfilled",
+            currency: "TRY",
+            totals: { total: "0.00" },
+            lineItems: [{ productId: "p1", title: "Paket", quantity: 1 }],
+          },
+          "100",
+        ).valid,
+      ).toBe(false);
+      expect(
+        validateShopierOrderResponse(
+          {
+            id: "100",
+            paymentStatus: "paid",
+            status: "unfulfilled",
+            currency: "INVALID",
+            totals: { total: "100.00" },
+            lineItems: [{ productId: "p1", title: "Paket", quantity: 1 }],
+          },
+          "100",
+        ).valid,
+      ).toBe(false);
+      expect(
+        validateShopierOrderResponse(
+          {
+            id: "100",
+            paymentStatus: "paid",
+            status: "unfulfilled",
+            currency: "TRY",
+            totals: { total: "1500.00" },
+            lineItems: [{ productId: "p1", title: "Paket", quantity: 1 }],
+          },
+          "100",
+        ),
+      ).toEqual({ valid: true, totalKurus: 150000 });
+
+      // C4) Sipariş notu referans ayıklama: eksik, geçersiz veya birden fazla ORD-... asla otomatik eşleşmez
       const { extractPokOrderCodeFromNote } = await import("../app/server/services/shopier");
       expect(extractPokOrderCodeFromNote(null)).toEqual({ code: null, ambiguous: false });
       expect(extractPokOrderCodeFromNote("ORD-2026-12")).toEqual({ code: null, ambiguous: false });
@@ -1458,5 +1539,112 @@ describe("POK Aşama 9 — İşlem Bütünlüğü, State Machine, Hata Enjeksiyo
       if (prevPat === undefined) delete process.env.SHOPIER_PAT;
       else process.env.SHOPIER_PAT = prevPat;
     }
+  });
+
+  it("17. Merkezi paket kataloğu: boş fiyatlarla başlangıç paketleri, boş fiyatta sipariş engeli ve snapshot koruması", async () => {
+    useTempDb();
+    const { adapter, db } = getLocalDatabase();
+    const adminId = await seedAdmin();
+    const c1 = await createVerifiedCustomer("pkg17@example.com", "Paket Test");
+    const { listServiceProductsWithDetails, updateServiceProduct } = await import(
+      "../app/server/repositories/packageRepository"
+    );
+    const { serviceProductSnapshots } = await import("../app/server/db/schema");
+
+    const seeded = await listServiceProductsWithDetails(db);
+    expect(seeded.length).toBeGreaterThanOrEqual(4);
+    for (const pkg of seeded) {
+      expect(pkg.priceKurus).toBeNull();
+      expect(pkg.discountedPriceKurus).toBeNull();
+      expect(pkg.shopierProductRef).toBeNull();
+      expect(pkg.shopierCheckoutUrl).toBeNull();
+      expect(pkg.catalogStatus).toBe("pending_config");
+      // Fiyatı boş pakette sipariş başlatılamaz
+      await expect(
+        createPokOrderForCustomer(db, adapter, {
+          customerId: c1.customer.id,
+          customerCode: c1.customerCode,
+          customerEmail: c1.user.email,
+          productId: pkg.id,
+        }),
+      ).rejects.toThrow("fiyatı henüz belirlenmediği");
+    }
+
+    // Yönetici fiyat + Shopier alanı girdiğinde sipariş oluşturulabilir ve sonraki fiyat değişimi snapshot'ı bozmaz
+    const target = seeded[0]!;
+    await updateServiceProduct(
+      db,
+      target.id,
+      {
+        categoryId: target.categoryId,
+        slug: target.slug,
+        name: target.name,
+        description: target.description,
+        detailedDescription: target.detailedDescription,
+        priceKurus: 250_000,
+        discountedPriceKurus: null,
+        currency: "TRY",
+        vatDisplayMode: target.vatDisplayMode,
+        revisionLimit: target.revisionLimit,
+        pageLimit: target.pageLimit,
+        supportMinutes: target.supportMinutes,
+        extraMinutesAmount: target.extraMinutesAmount,
+        iconName: target.iconName,
+        sortOrder: target.sortOrder,
+        isFeatured: target.isFeatured,
+        catalogStatus: "active",
+        isActive: true,
+        shopierProductRef: "shp-pkg-17",
+        shopierCheckoutUrl: "https://www.shopier.com/171717",
+        includedFeatures: target.includedFeatures,
+        excludedFeatures: target.excludedFeatures,
+      },
+      { userId: adminId, role: "admin" },
+    );
+
+    const created = await createPokOrderForCustomer(db, adapter, {
+      customerId: c1.customer.id,
+      customerCode: c1.customerCode,
+      customerEmail: c1.user.email,
+      productId: target.id,
+    });
+
+    // Sonradan fiyat güncellenir -> eski sipariş snapshot fiyatı 250_000 olarak korunur
+    await updateServiceProduct(
+      db,
+      target.id,
+      {
+        categoryId: target.categoryId,
+        slug: target.slug,
+        name: target.name,
+        description: target.description,
+        detailedDescription: target.detailedDescription,
+        priceKurus: 390_000,
+        discountedPriceKurus: null,
+        currency: "TRY",
+        vatDisplayMode: target.vatDisplayMode,
+        revisionLimit: target.revisionLimit,
+        pageLimit: target.pageLimit,
+        supportMinutes: target.supportMinutes,
+        extraMinutesAmount: target.extraMinutesAmount,
+        iconName: target.iconName,
+        sortOrder: target.sortOrder,
+        isFeatured: target.isFeatured,
+        catalogStatus: "active",
+        isActive: true,
+        shopierProductRef: "shp-pkg-17",
+        shopierCheckoutUrl: "https://www.shopier.com/171717",
+        includedFeatures: target.includedFeatures,
+        excludedFeatures: target.excludedFeatures,
+      },
+      { userId: adminId, role: "admin" },
+    );
+
+    const [snap] = await db
+      .select()
+      .from(serviceProductSnapshots)
+      .where(eq(serviceProductSnapshots.orderId, created.orderId))
+      .limit(1);
+    expect(snap?.priceKurus).toBe(250_000);
   });
 });

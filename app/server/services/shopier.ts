@@ -74,8 +74,10 @@ export interface ShopierConnectionCheckResult {
   ok: boolean;
   catalogApiReady: boolean;
   ordersListReady: boolean;
+  singleOrderEndpointReady: boolean;
   singleOrderVerificationStatus: SingleOrderVerificationStatus;
   singleOrderFieldsValid: boolean;
+  pokOrderMatchingVerified: boolean;
   paymentVerificationReady: boolean;
   webhookReadReady: boolean;
   ordersRead: ShopierEndpointProbe;
@@ -196,6 +198,65 @@ export function computeShopierWebhookSignature(rawBody: string, webhookToken: st
   return createHmac("sha256", webhookToken).update(rawBody, "utf8").digest("hex");
 }
 
+const VALID_SHOPIER_PAYMENT_STATUSES = new Set([
+  "paid",
+  "unpaid",
+  "pending",
+  "refunded",
+  "partially_refunded",
+  "failed",
+  "cancelled",
+]);
+
+/**
+ * Tekil Shopier sipariş yanıtının (GET /orders/{id}) temel şema ve tutarlılık doğrulaması.
+ * Eksik, boş, yanlış ID veya geçersiz tutar/para birimi içeren yanıtları reddeder.
+ */
+export function validateShopierOrderResponse(
+  order: ShopierOrderRecord | null | undefined,
+  expectedOrderId: string,
+): { valid: boolean; reason?: string; totalKurus?: number } {
+  if (!order || typeof order !== "object") {
+    return { valid: false, reason: "Shopier sipariş yanıtı boş veya geçersiz." };
+  }
+  const returnedId = String(order.id ?? "").trim();
+  const expectedId = String(expectedOrderId).trim();
+  if (!returnedId || returnedId !== expectedId) {
+    return {
+      valid: false,
+      reason: `Shopier sipariş ID uyuşmazlığı (istenen: ${expectedId}, dönen: ${returnedId || "boş"}).`,
+    };
+  }
+  const status = String(order.paymentStatus ?? "").trim();
+  if (!VALID_SHOPIER_PAYMENT_STATUSES.has(status)) {
+    return {
+      valid: false,
+      reason: `Geçersiz veya bilinmeyen Shopier paymentStatus değeri: '${status || "boş"}'.`,
+    };
+  }
+  const currency = String(order.currency ?? "").trim();
+  if (!/^[A-Z]{3}$/.test(currency)) {
+    return {
+      valid: false,
+      reason: `Geçersiz para birimi değeri: '${currency || "boş"}'.`,
+    };
+  }
+  const totalKurus = parseDecimalMoneyToKurus(order.totals?.total);
+  if (totalKurus === null || totalKurus <= 0) {
+    return {
+      valid: false,
+      reason: `Geçersiz veya sıfır/negatif sipariş tutarı: '${order.totals?.total ?? "boş"}'.`,
+    };
+  }
+  if (!Array.isArray(order.lineItems) || order.lineItems.length === 0) {
+    return {
+      valid: false,
+      reason: "Shopier siparişinde lineItems dizisi boş veya eksik.",
+    };
+  }
+  return { valid: true, totalKurus };
+}
+
 /**
  * Sipariş notundan benzersiz POK sipariş referansını (`ORD-YYYY-000001`) ayıklar.
  * Birden fazla farklı sipariş kodu yazılmışsa belirsiz sayar.
@@ -271,8 +332,10 @@ class RestShopierApiClient implements IShopierApiClient {
         ok: false,
         catalogApiReady: false,
         ordersListReady: false,
+        singleOrderEndpointReady: false,
         singleOrderVerificationStatus: "untested",
         singleOrderFieldsValid: false,
+        pokOrderMatchingVerified: false,
         paymentVerificationReady: false,
         webhookReadReady: false,
         ordersRead: { ok: false, status: null, errorCode: "PAT_MISSING" },
@@ -292,7 +355,7 @@ class RestShopierApiClient implements IShopierApiClient {
     const { apiBaseUrl } = getShopierConfig();
     const probe = async (
       path: string,
-    ): Promise<ShopierEndpointProbe & { count: number; firstOrderId: string | null }> => {
+    ): Promise<ShopierEndpointProbe & { count: number }> => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 3500);
       try {
@@ -302,17 +365,12 @@ class RestShopierApiClient implements IShopierApiClient {
           signal: controller.signal,
         });
         let count = 0;
-        let firstOrderId: string | null = null;
         let errorCode: string | null = null;
         const rawText = await res.text();
         try {
           const data = JSON.parse(rawText) as unknown;
           if (res.ok && Array.isArray(data)) {
             count = data.length;
-            const first = data[0] as Record<string, unknown> | undefined;
-            if (first && (typeof first.id === "string" || typeof first.id === "number")) {
-              firstOrderId = String(first.id);
-            }
           } else if (!res.ok && data && typeof data === "object" && !Array.isArray(data)) {
             const errField = (data as Record<string, unknown>).error;
             if (typeof errField === "string" && /^[a-zA-Z0-9_-]{2,40}$/.test(errField)) {
@@ -325,16 +383,16 @@ class RestShopierApiClient implements IShopierApiClient {
         if (!res.ok && !errorCode) {
           errorCode = `HTTP_${res.status}`;
         }
-        return { ok: res.status === 200, status: res.status, errorCode, count, firstOrderId };
+        return { ok: res.status === 200, status: res.status, errorCode, count };
       } catch {
-        return { ok: false, status: 0, errorCode: "NETWORK_OR_TIMEOUT", count: 0, firstOrderId: null };
+        return { ok: false, status: 0, errorCode: "NETWORK_OR_TIMEOUT", count: 0 };
       } finally {
         clearTimeout(timer);
       }
     };
 
     // Not: `/shop/owner` yanıtından kişisel veri (ad, soyad, banka, iletişim) KESİNLİKLE okunmaz/saklanmaz;
-    // yalnızca HTTP 200 / hata kodu kontrol edilir.
+    // ayrıca rastgele üçüncü kişi siparişleri POK test siparişi gibi okunmaz.
     const [ordersRes, webhooksRes, productsRes, shopOwnerRes] = await Promise.all([
       probe("/orders?limit=1"),
       probe("/webhooks"),
@@ -342,39 +400,19 @@ class RestShopierApiClient implements IShopierApiClient {
       probe("/shop/owner"),
     ]);
 
-    // Tekil sipariş okuma doğrulaması: gerçek sipariş varsa GET /orders/{id} ile ödeme alanları doğrulanır;
-    // gerçek sipariş yoksa sahte ID üretilmez, durum "pending_no_real_order" olarak kalır.
-    let singleOrderVerificationStatus: SingleOrderVerificationStatus = "untested";
-    let singleOrderFieldsValid = false;
-    if (ordersRes.ok) {
-      if (!ordersRes.firstOrderId) {
-        singleOrderVerificationStatus = "pending_no_real_order";
-      } else {
-        try {
-          const single = await this.fetchOrderById(ordersRes.firstOrderId);
-          const hasRequiredFields = Boolean(
-            single &&
-              typeof single.paymentStatus === "string" &&
-              typeof single.currency === "string" &&
-              single.totals &&
-              typeof single.totals.total === "string" &&
-              Array.isArray(single.lineItems),
-          );
-          singleOrderFieldsValid = hasRequiredFields;
-          singleOrderVerificationStatus = hasRequiredFields ? "verified" : "failed";
-        } catch {
-          singleOrderVerificationStatus = "failed";
-        }
-      }
-    } else if (ordersRes.status !== null) {
-      singleOrderVerificationStatus = "failed";
-    }
-
     const authOk =
       ordersRes.ok || webhooksRes.ok || productsRes.ok || shopOwnerRes.ok;
     const ordersListReady = authOk && ordersRes.ok;
-    const paymentVerificationReady =
-      ordersListReady && singleOrderVerificationStatus === "verified" && singleOrderFieldsValid;
+    // Tekil sipariş endpoint'i ve POK eşleştirmesi, rastgele siparişlerle değil yalnızca gerçek bir POK test siparişiyle doğrulanır.
+    const singleOrderVerificationStatus: SingleOrderVerificationStatus = ordersRes.ok
+      ? "pending_no_real_order"
+      : ordersRes.status !== null
+        ? "failed"
+        : "untested";
+    const singleOrderEndpointReady = false;
+    const singleOrderFieldsValid = false;
+    const pokOrderMatchingVerified = false;
+    const paymentVerificationReady = false;
     const fullyReady =
       authOk && ordersRes.ok && webhooksRes.ok && productsRes.ok && shopOwnerRes.ok;
 
@@ -393,8 +431,10 @@ class RestShopierApiClient implements IShopierApiClient {
       ok: fullyReady,
       catalogApiReady: productsRes.ok,
       ordersListReady,
+      singleOrderEndpointReady,
       singleOrderVerificationStatus,
       singleOrderFieldsValid,
+      pokOrderMatchingVerified,
       paymentVerificationReady,
       webhookReadReady: authOk && webhooksRes.ok,
       ordersRead: { ok: ordersRes.ok, status: ordersRes.status, errorCode: ordersRes.errorCode },

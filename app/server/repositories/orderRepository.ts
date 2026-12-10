@@ -25,6 +25,7 @@ import {
   isHttpsWebhookRequest,
   parseDecimalMoneyToKurus,
   sanitizeShopierCheckoutUrl,
+  validateShopierOrderResponse,
   verifyShopierWebhookSignature,
   type IShopierApiClient,
   type ShopierOrderRecord,
@@ -1024,6 +1025,31 @@ async function handleOrderWebhookEvent(
     };
   }
 
+  const schemaCheck = validateShopierOrderResponse(verifiedOrder, shopierOrderId);
+  if (!schemaCheck.valid) {
+    const reason = `${schemaCheck.reason ?? "Geçersiz Shopier sipariş yanıtı."} Yönetici incelemesine alındı.`;
+    await db
+      .update(shopierWebhookEvents)
+      .set({ processingStatus: "review_required", errorReason: reason, processedAt: new Date() })
+      .where(eq(shopierWebhookEvents.id, webhookEventId));
+    await recordAuditLog(db, {
+      actorRole: "system",
+      action: "SHOPIER_ORDER_SCHEMA_VALIDATION_FAILED",
+      targetType: "shopier_webhook_event",
+      targetId: webhookEventId,
+      outcome: "failed",
+      description: reason,
+      details: { requestedShopierOrderId: shopierOrderId, returnedId: verifiedOrder.id },
+      request: params.request,
+    });
+    return {
+      httpStatus: 200,
+      ok: true,
+      processingStatus: "review_required",
+      message: reason,
+    };
+  }
+
   // Resmi API yanıtı ödeme durumunu kesin olarak "paid" göstermiyorsa ASLA onaylama
   if (verifiedOrder.paymentStatus !== "paid") {
     const reason = `Shopier API ödeme durumu '${verifiedOrder.paymentStatus}'; henüz ödenmiş kabul edilmedi.`;
@@ -1060,6 +1086,26 @@ async function handleOrderWebhookEvent(
     .limit(1);
 
   if (alreadyLinkedOrder) {
+    if (alreadyLinkedOrder.status === "cancelled" || alreadyLinkedOrder.status === "refunded") {
+      const reason = `${alreadyLinkedOrder.orderCode} '${alreadyLinkedOrder.status}' durumunda olduğu için yeniden hak tanımlanmadı.`;
+      await db
+        .update(shopierWebhookEvents)
+        .set({
+          pokOrderId: alreadyLinkedOrder.id,
+          processingStatus: "review_required",
+          errorReason: reason,
+          processedAt: new Date(),
+        })
+        .where(eq(shopierWebhookEvents.id, webhookEventId));
+      return {
+        httpStatus: 200,
+        ok: true,
+        processingStatus: "review_required",
+        message: reason,
+        pokOrderId: alreadyLinkedOrder.id,
+      };
+    }
+
     const nowMs = Date.now();
     const { bridgeId, steps: bridgeSteps } = await buildShopierBridgeAndPaymentSteps(db, {
       pokOrder: alreadyLinkedOrder,
